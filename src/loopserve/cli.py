@@ -1,0 +1,332 @@
+"""Command line: ``loopserve generate``, ``loopserve parity``, ``loopserve bench {run,gather,report}``."""
+
+from __future__ import annotations
+
+import argparse
+import gc
+import json
+import sys
+import time
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+import torch
+
+from . import __version__
+
+DEFAULT_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
+DTYPES = {"float16": torch.float16, "bfloat16": torch.bfloat16, "float32": torch.float32}
+
+
+def _device(name: str) -> torch.device:
+    if name == "auto":
+        if torch.cuda.is_available():
+            return torch.device("cuda")
+        if torch.backends.mps.is_available():
+            return torch.device("mps")
+        return torch.device("cpu")
+    return torch.device(name)
+
+
+def _ints(s: str) -> list[int]:
+    return [int(x) for x in s.split(",") if x]
+
+
+def _free(device: torch.device) -> None:
+    gc.collect()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    elif device.type == "mps":
+        torch.mps.empty_cache()
+
+
+def cmd_generate(a) -> int:
+    from transformers import AutoTokenizer
+
+    from .engine import Engine
+    from .model import load_model, resolve_model_path
+
+    device, dtype = _device(a.device), DTYPES[a.dtype]
+    path = resolve_model_path(a.model)
+    tok = AutoTokenizer.from_pretrained(path)
+    model = load_model(str(path), dtype, device)
+    engine = Engine.with_kv_budget(model, int(a.kv_gb * 2**30))
+    msgs = [{"role": "user", "content": p} for p in a.prompt]
+    prompts = [tok.apply_chat_template([m], add_generation_prompt=True, tokenize=True) for m in msgs]
+    prompts = [p["input_ids"] if isinstance(p, dict) else list(p) for p in prompts]
+    for p, out in zip(a.prompt, engine.generate(prompts, a.max_new)):
+        print(f"> {p}\n{tok.decode(out, skip_special_tokens=True)}\n")
+    return 0
+
+
+def cmd_parity(a) -> int:
+    """Greedy outputs of the hand-written model versus Hugging Face ``generate``, token by token."""
+    from transformers import AutoTokenizer
+
+    from .engine import Engine
+    from .hf_baseline import HFRunner
+    from .model import load_model, resolve_model_path
+
+    device, dtype = _device(a.device), DTYPES[a.dtype]
+    path = resolve_model_path(a.model)
+    tok = AutoTokenizer.from_pretrained(path)
+    texts = [
+        "The capital of France is",
+        "def fibonacci(n):",
+        "Explain paged attention in one sentence:",
+        "List three prime numbers:",
+        "In 1969, the first humans",
+        "SELECT name FROM users WHERE",
+    ][: a.prompts]
+    prompts = [tok(t).input_ids for t in texts]
+    hf = HFRunner(str(path), device, dtype)
+    refs = [hf.generate_batch([p], [a.max_new])[0][0] for p in prompts]  # one at a time: no padding
+    del hf
+    _free(device)
+    engine = Engine(load_model(str(path), dtype, device), num_blocks=512, block_size=a.block_size)
+    outs = engine.generate(prompts, a.max_new, ignore_eos=True)  # all at once: batched and paged
+    ok = 0
+    for t, o, r in zip(texts, outs, refs):
+        same = o == r
+        ok += same
+        first = next((i for i, (x, y) in enumerate(zip(o, r)) if x != y), None)
+        print(f"{'MATCH' if same else f'DIFF at token {first}':>16}  {t!r} -> {tok.decode(o)!r}")
+    print(f"{ok}/{len(texts)} prompts token-identical over {a.max_new} tokens ({device.type}, {a.dtype})")
+    return 0 if ok == len(texts) else 1
+
+
+def _specs(a):
+    from .traces import AgentSpec, ShareGPTSpec
+
+    agent = AgentSpec(trajectories=a.trajectories, steps=a.steps, system_len=a.system_len, seed=a.seed)
+    sharegpt = ShareGPTSpec(requests=a.requests, seed=a.seed)
+    return agent, sharegpt
+
+
+def cmd_bench_run(a) -> int:
+    from .bench import MemTracker, hardware_info, run_engine, run_hf, summarize
+    from .engine import Engine
+    from .hf_baseline import HFRunner
+    from .model import load_model, resolve_model_path
+    from .traces import make_jobs
+
+    device, dtype = _device(a.device), DTYPES[a.dtype]
+    path = resolve_model_path(a.model)
+    agent, sharegpt = _specs(a)
+    spec = asdict(agent) if a.workload == "agent" else asdict(sharegpt)
+    out = Path(a.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    doc = {
+        "meta": {
+            "loopserve": __version__,
+            "model": a.model,
+            "dtype": a.dtype,
+            "workload": a.workload,
+            "spec": spec,
+            "kv_gb": a.kv_gb,
+            "block_size": a.block_size,
+            "max_prefill_tokens": a.max_prefill_tokens,
+            "hardware": hardware_info(device),
+            "started": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "argv": sys.argv[1:],
+        },
+        "runs": [],
+    }
+    if out.exists() and a.append:
+        doc["runs"] = json.loads(out.read_text())["runs"]
+
+    def save():
+        out.write_text(json.dumps(doc, indent=1))
+
+    for name in a.engines.split(","):
+        if name == "hf":
+            runner = HFRunner(str(path), device, dtype)
+            runner.generate_batch([[1000 + i for i in range(64)]] * 2, [8, 8])  # warm-up
+        else:
+            model = load_model(str(path), dtype, device)
+        for c in _ints(a.concurrency):
+            jobs = make_jobs(a.workload, agent, sharegpt)
+            _free(device)
+            mem = MemTracker(device)
+            if name == "hf":
+                runner.on_step = mem.sample
+                t0 = time.perf_counter()
+                records, kv_tokens = run_hf(runner, jobs, c)
+                wall = time.perf_counter() - t0
+                extra = {
+                    "kv_peak_bytes": kv_tokens
+                    * runner.model.config.num_hidden_layers
+                    * 2
+                    * runner.model.config.num_key_value_heads
+                    * (runner.model.config.hidden_size // runner.model.config.num_attention_heads)
+                    * torch.finfo(dtype).bits
+                    // 8
+                }
+            else:
+                engine = Engine.with_kv_budget(
+                    model,
+                    int(a.kv_gb * 2**30),
+                    a.block_size,
+                    max_num_seqs=max(c, 1),
+                    max_prefill_tokens=a.max_prefill_tokens,
+                    prefix_cache=(name == "loopserve"),
+                )
+                engine.generate([[1000 + i for i in range(64)]] * 2, 8, ignore_eos=True)  # warm-up
+                engine.stats = type(engine.stats)()
+                if engine.radix is not None:  # start cold: drop the warm-up's cached blocks
+                    engine.radix.evict(engine.allocator.num_blocks)
+                t0 = time.perf_counter()
+                records = run_engine(engine, jobs, c, mem)
+                wall = time.perf_counter() - t0
+                st = engine.stats
+                block_bytes = model.cfg.kv_bytes_per_token(torch.finfo(dtype).bits // 8) * a.block_size
+                extra = {
+                    "kv_pool_bytes": engine.cache.nbytes,
+                    "kv_peak_bytes": st.peak_blocks_used * block_bytes,
+                    "prefill_steps": st.prefill_steps,
+                    "decode_steps": st.decode_steps,
+                    "prefill_time_s": st.prefill_time,
+                    "decode_time_s": st.decode_time,
+                    "cached_prompt_tokens": st.cached_tokens,
+                    "computed_prompt_tokens": st.computed_tokens,
+                    "mean_decode_batch": (sum(st.decode_batch_sizes) / len(st.decode_batch_sizes)) if st.decode_batch_sizes else 0,
+                    "preemptions": engine.scheduler.num_preemptions,
+                }
+                del engine
+            row = {"engine": name, "concurrency": c, **summarize(records, wall), "peak_mem_bytes": mem.peak_bytes(), **extra}
+            doc["runs"].append(row)
+            save()
+            print(
+                f"{name:>20} c={c:<3} {row['output_tok_s']:8.1f} out tok/s  {row['req_s']:6.2f} req/s  "
+                f"TTFT p50 {row['ttft_p50_ms']:8.1f} ms  p95 {row['ttft_p95_ms']:8.1f} ms  TPOT {row['tpot_mean_ms']:6.1f} ms",
+                flush=True,
+            )
+        if name == "hf":
+            del runner
+        else:
+            del model
+        _free(device)
+    return 0
+
+
+def cmd_bench_gather(a) -> int:
+    from .bench import gather_microbench, hardware_info
+
+    device, dtype = _device(a.device), DTYPES[a.dtype]
+    rows = gather_microbench(_ints(a.batch), _ints(a.ctx), device, dtype, iters=a.iters)
+    for r in rows:
+        print(
+            f"B={r['batch']:<4} ctx={r['ctx']:<6} paged {r['paged_us']:9.1f} us  contiguous {r['contiguous_us']:9.1f} us  "
+            f"gather {r['gather_us']:9.1f} us  ratio {r['paged_over_contiguous']:.2f}"
+        )
+    if a.out:
+        Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+        meta = {
+            "dtype": a.dtype,
+            "hardware": hardware_info(device),
+            "started": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        Path(a.out).write_text(json.dumps({"meta": meta, "rows": rows}, indent=1))
+    return 0
+
+
+def report_markdown(doc: dict) -> str:
+    m = doc["meta"]
+    hw = m["hardware"]
+    lines = [
+        f"**{m['workload']}** on {hw.get('gpu', hw['device'])}, {m['model']} {m['dtype']}",
+        "",
+        "| engine | conc. | out tok/s | req/s | TTFT p50 ms | TTFT p95 ms | TPOT mean ms | prompt tokens computed | peak mem GiB |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for r in doc["runs"]:
+        computed = r.get("computed_prompt_tokens", r["prompt_tokens"])
+        lines.append(
+            f"| {r['engine']} | {r['concurrency']} | {r['output_tok_s']:.1f} | {r['req_s']:.2f} | {r['ttft_p50_ms']:.0f} | "
+            f"{r['ttft_p95_ms']:.0f} | {r['tpot_mean_ms']:.1f} | {computed:,} / {r['prompt_tokens']:,} | "
+            f"{r['peak_mem_bytes'] / 2**30:.2f} |"
+        )
+    return "\n".join(lines)
+
+
+def cmd_bench_report(a) -> int:
+    for f in a.files:
+        doc = json.loads(Path(f).read_text())
+        if "rows" in doc:
+            hw = doc["meta"]["hardware"]
+            print(
+                f"**paged gather vs contiguous**, one decode attention layer, {hw.get('gpu', hw['device'])} {doc['meta']['dtype']}\n"
+            )
+            print("| batch | ctx | paged us | contiguous us | gather only us | paged / contiguous |\n|---:|---:|---:|---:|---:|---:|")
+            for r in doc["rows"]:
+                print(
+                    f"| {r['batch']} | {r['ctx']} | {r['paged_us']:.0f} | {r['contiguous_us']:.0f} | {r['gather_us']:.0f} | "
+                    f"{r['paged_over_contiguous']:.2f} |"
+                )
+        else:
+            print(report_markdown(doc))
+        print()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="loopserve", description=__doc__)
+    p.add_argument("--version", action="version", version=__version__)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def common(sp, dtype="float16"):
+        sp.add_argument("--model", default=DEFAULT_MODEL)
+        sp.add_argument("--device", default="auto")
+        sp.add_argument("--dtype", default=dtype, choices=DTYPES)
+
+    g = sub.add_parser("generate", help="greedy-generate replies to chat prompts")
+    common(g)
+    g.add_argument("prompt", nargs="+")
+    g.add_argument("--max-new", type=int, default=128)
+    g.add_argument("--kv-gb", type=float, default=0.5)
+    g.set_defaults(fn=cmd_generate)
+
+    pa = sub.add_parser("parity", help="compare greedy outputs with Hugging Face generate")
+    common(pa, dtype="float32")
+    pa.add_argument("--prompts", type=int, default=6)
+    pa.add_argument("--max-new", type=int, default=32)
+    pa.add_argument("--block-size", type=int, default=16)
+    pa.set_defaults(fn=cmd_parity)
+
+    b = sub.add_parser("bench", help="benchmarks").add_subparsers(dest="bench_cmd", required=True)
+    r = b.add_parser("run", help="run a workload on one or more engines at several concurrency levels")
+    common(r)
+    r.add_argument("--workload", choices=["agent", "sharegpt"], required=True)
+    r.add_argument("--engines", default="loopserve,loopserve-noprefix,hf")
+    r.add_argument("--concurrency", default="1,2,4,8")
+    r.add_argument("--kv-gb", type=float, default=1.0, help="KV pool size for loopserve")
+    r.add_argument("--block-size", type=int, default=16)
+    r.add_argument("--max-prefill-tokens", type=int, default=4096)
+    r.add_argument("--trajectories", type=int, default=16)
+    r.add_argument("--steps", type=int, default=6)
+    r.add_argument("--system-len", type=int, default=1024)
+    r.add_argument("--requests", type=int, default=64)
+    r.add_argument("--seed", type=int, default=0)
+    r.add_argument("--out", required=True)
+    r.add_argument("--append", action="store_true", help="keep runs already in --out")
+    r.set_defaults(fn=cmd_bench_run)
+
+    ga = b.add_parser("gather", help="paged-gather vs contiguous decode attention, one layer")
+    common(ga)
+    ga.add_argument("--batch", default="1,4,16,64")
+    ga.add_argument("--ctx", default="256,1024,4096")
+    ga.add_argument("--iters", type=int, default=50)
+    ga.add_argument("--out")
+    ga.set_defaults(fn=cmd_bench_gather)
+
+    rep = b.add_parser("report", help="print result files as markdown tables")
+    rep.add_argument("files", nargs="+")
+    rep.set_defaults(fn=cmd_bench_report)
+
+    a = p.parse_args(argv)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
