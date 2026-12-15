@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import os
+import subprocess
 import sys
 import time
 from dataclasses import asdict
@@ -31,6 +33,19 @@ def _device(name: str) -> torch.device:
 
 def _ints(s: str) -> list[int]:
     return [int(x) for x in s.split(",") if x]
+
+
+def _commit() -> str | None:
+    """The source revision results were produced with (set by the Kaggle kernel, else read from git)."""
+    if os.environ.get("LOOPSERVE_COMMIT"):
+        return os.environ["LOOPSERVE_COMMIT"]
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, cwd=Path(__file__).parent, timeout=5
+        )
+        return out.stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 def _free(device: torch.device) -> None:
@@ -121,6 +136,7 @@ def cmd_bench_run(a) -> int:
     doc = {
         "meta": {
             "loopserve": __version__,
+            "commit": _commit(),
             "model": a.model,
             "dtype": a.dtype,
             "workload": a.workload,

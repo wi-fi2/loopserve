@@ -1,0 +1,7 @@
+# One loopserve command per line, run in order on the Kaggle T4. Output paths are relative to
+# /kaggle/working; the kernel's output folder becomes results/t4/ in the repo.
+parity --device cuda --dtype float32 --prompts 6 --max-new 32 > results/parity-cuda-float32.txt
+parity --device cuda --dtype float16 --prompts 6 --max-new 32 > results/parity-cuda-float16.txt
+bench gather --device cuda --dtype float16 --batch 1,4,16,64 --ctx 256,1024,4096 --out results/gather.json
+bench run --workload agent --device cuda --dtype float16 --trajectories 32 --steps 8 --concurrency 1,2,4,8,16,32 --kv-gb 4 --out results/agent.json
+bench run --workload sharegpt --device cuda --dtype float16 --requests 128 --concurrency 1,2,4,8,16,32 --kv-gb 4 --out results/sharegpt.json
