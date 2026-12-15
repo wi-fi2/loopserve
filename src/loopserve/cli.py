@@ -216,11 +216,18 @@ def cmd_bench_run(a) -> int:
                 else:
                     stats = run_engine_once(target, c, prefix_cache=(name == "loopserve"))
             except RuntimeError as e:  # recorded, not hidden: a static batch can outgrow the device
-                if "out of memory" not in str(e).lower():
+                msg = str(e)
+                if "out of memory" in msg.lower():
+                    kind = "out of memory"
+                elif "ImpactingInteractivity" in msg:  # macOS aborts GPU work that runs too long in one go
+                    kind = "aborted by the macOS GPU watchdog"
+                else:
                     raise
-                doc["runs"].append({"engine": name, "concurrency": c, "error": f"out of memory: {str(e)[:200]}"})
+                doc["runs"].append({"engine": name, "concurrency": c, "error": f"{kind}: {msg[:200]}"})
                 save()
-                print(f"{name:>20} c={c:<3} out of memory", flush=True)
+                print(f"{name:>20} c={c:<3} {kind}", flush=True)
+                if device.type == "mps":
+                    break  # the MPS device is unusable for the rest of this process
                 continue
             row = {"engine": name, "concurrency": c, **stats}
             doc["runs"].append(row)
