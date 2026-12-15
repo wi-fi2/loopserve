@@ -146,7 +146,7 @@ def cmd_bench_run(a) -> int:
             "max_prefill_tokens": a.max_prefill_tokens,
             "hardware": hardware_info(device),
             "started": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "argv": sys.argv[1:],
+            "argv": a.argv,
         },
         "runs": [],
     }
@@ -372,6 +372,7 @@ def main(argv: list[str] | None = None) -> int:
     rep.set_defaults(fn=cmd_bench_report)
 
     a = p.parse_args(argv)
+    a.argv = list(sys.argv[1:] if argv is None else argv)
     return a.fn(a)
 
 
