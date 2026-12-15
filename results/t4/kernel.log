@@ -1,0 +1,108 @@
+/kaggle/src/script.py:9: DeprecationWarning: Python 3.14 will, by default, filter extracted tar archives and reject files or modify their metadata. Use the filter argument to control this behavior.
+  tarfile.open(fileobj=io.BytesIO(base64.b64decode(SRC)), mode="r:gz").extractall(src)
+Tue Dec 15 20:59:59 2026       
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 580.178.04             Driver Version: 580.178.04     CUDA Version: 13.0     |
++-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  Tesla T4                       Off |   00000000:00:04.0 Off |                    0 |
+| N/A   52C    P8             12W /   70W |       0MiB /  15360MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+|   1  Tesla T4                       Off |   00000000:00:05.0 Off |                    0 |
+| N/A   43C    P8             12W /   70W |       0MiB /  15360MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+|        ID   ID                                                               Usage      |
+|=========================================================================================|
+|  No running processes found                                                             |
++-----------------------------------------------------------------------------------------+
+torch 2.11.0+cu130 transformers 5.20.2
+$ loopserve parity --device cuda --dtype float32 --prompts 6 --max-new 32
+[transformers] The following generation flags are not valid and may be ignored: ['temperature', 'top_p', 'top_k']. Set `TRANSFORMERS_VERBOSITY=info` for more details.
+           MATCH  'The capital of France is' -> ' Paris. It is the largest city in Europe and the third largest city in the world. It is located in the south of France, on the banks of the'
+           MATCH  'def fibonacci(n):' -> ' \n    if n <= 1: \n        return n \n    else: \n        return(fibonacci(n-1) + fibonacci(n-2))'
+           MATCH  'Explain paged attention in one sentence:' -> ' Paged attention is a technique used in computer systems to manage the execution of threads, where each thread is allocated a limited amount of memory to execute in, and'
+           MATCH  'List three prime numbers:' -> ' 2, 3, 5. To determine which of the prime numbers 2, 3, and 5 are the largest, we need to'
+           MATCH  'In 1969, the first humans' -> ' to land on the moon were American astronauts Neil Armstrong and Buzz Aldrin. They were the first to walk on the moon, and they were the first to set'
+           MATCH  'SELECT name FROM users WHERE' -> " id IN (SELECT user_id FROM orders WHERE status = 'completed') LIMIT 10; \n\nSELECT name FROM users WHERE id IN (SELECT user_id FROM"
+6/6 prompts token-identical over 32 tokens (cuda, float32)
+[exit 0 after 46 s]
+$ loopserve parity --device cuda --dtype float16 --prompts 6 --max-new 32
+[transformers] The following generation flags are not valid and may be ignored: ['temperature', 'top_p', 'top_k']. Set `TRANSFORMERS_VERBOSITY=info` for more details.
+           MATCH  'The capital of France is' -> ' Paris. It is the largest city in Europe and the third largest city in the world. It is located in the south of France, on the banks of the'
+           MATCH  'def fibonacci(n):' -> ' \n    if n <= 1: \n        return n \n    else: \n        return(fibonacci(n-1) + fibonacci(n-2))'
+           MATCH  'Explain paged attention in one sentence:' -> ' Paged attention is a technique used in computer systems to manage the execution of threads, where each thread is allocated a limited amount of memory to execute in, and'
+           MATCH  'List three prime numbers:' -> ' 2, 3, 5. To determine which of the prime numbers 2, 3, and 5 are the largest, we need to'
+           MATCH  'In 1969, the first humans' -> ' to land on the moon were American astronauts Neil Armstrong and Buzz Aldrin. They were the first to walk on the moon, and they were the first to set'
+           MATCH  'SELECT name FROM users WHERE' -> " id IN (SELECT user_id FROM orders WHERE status = 'completed') LIMIT 10; \n\nSELECT name FROM users WHERE id IN (SELECT user_id FROM"
+6/6 prompts token-identical over 32 tokens (cuda, float16)
+[exit 0 after 18 s]
+$ loopserve bench gather --device cuda --dtype float16 --batch 1,4,16,64 --ctx 256,1024,4096 --out results/gather.json
+B=1    ctx=256    paged     105.5 us  naive      93.2 us  contiguous      55.3 us  gather      37.1 us  ratio 1.91
+B=1    ctx=1024   paged     176.1 us  naive     179.0 us  contiguous     166.6 us  gather      30.2 us  ratio 1.06
+B=1    ctx=4096   paged     622.9 us  naive     602.2 us  contiguous     529.6 us  gather      32.4 us  ratio 1.18
+B=4    ctx=256    paged     113.6 us  naive      94.7 us  contiguous      51.9 us  gather      29.2 us  ratio 2.19
+B=4    ctx=1024   paged     163.0 us  naive     176.7 us  contiguous     146.7 us  gather      32.0 us  ratio 1.11
+B=4    ctx=4096   paged     648.2 us  naive     684.4 us  contiguous     576.8 us  gather      75.8 us  ratio 1.12
+B=16   ctx=256    paged     115.8 us  naive      91.7 us  contiguous      52.0 us  gather      32.4 us  ratio 2.23
+B=16   ctx=1024   paged     168.4 us  naive     177.8 us  contiguous      99.2 us  gather      76.6 us  ratio 1.70
+B=16   ctx=4096   paged     657.3 us  naive     710.6 us  contiguous     398.7 us  gather     285.8 us  ratio 1.65
+B=64   ctx=256    paged     159.7 us  naive     171.8 us  contiguous      86.1 us  gather      76.2 us  ratio 1.85
+B=64   ctx=1024   paged     556.0 us  naive     604.3 us  contiguous     279.3 us  gather     284.7 us  ratio 1.99
+B=64   ctx=4096   paged    2177.7 us  naive    2367.9 us  contiguous    1062.5 us  gather    1114.9 us  ratio 2.05
+[exit 0 after 3 s]
+$ loopserve bench run --workload agent --device cuda --dtype float16 --trajectories 32 --steps 8 --concurrency 1,2,4,8,16,32 --kv-gb 4 --out results/agent.json
+           loopserve c=1       43.0 out tok/s    0.67 req/s  TTFT p50     25.2 ms  p95     26.9 ms  TPOT   23.3 ms
+           loopserve c=2       81.8 out tok/s    1.28 req/s  TTFT p50     24.9 ms  p95     27.0 ms  TPOT   24.2 ms
+           loopserve c=4      154.3 out tok/s    2.42 req/s  TTFT p50     24.8 ms  p95     29.9 ms  TPOT   25.1 ms
+           loopserve c=8      279.2 out tok/s    4.38 req/s  TTFT p50     25.0 ms  p95     34.0 ms  TPOT   27.1 ms
+           loopserve c=16     484.2 out tok/s    7.59 req/s  TTFT p50     25.2 ms  p95    273.0 ms  TPOT   29.8 ms
+           loopserve c=32     764.6 out tok/s   11.99 req/s  TTFT p50     26.9 ms  p95    508.3 ms  TPOT   36.3 ms
+  loopserve-noprefix c=1       39.2 out tok/s    0.62 req/s  TTFT p50    152.7 ms  p95    256.0 ms  TPOT   23.4 ms
+  loopserve-noprefix c=2       69.7 out tok/s    1.09 req/s  TTFT p50    153.7 ms  p95    254.0 ms  TPOT   26.4 ms
+  loopserve-noprefix c=4      115.9 out tok/s    1.82 req/s  TTFT p50    156.8 ms  p95    280.2 ms  TPOT   31.5 ms
+  loopserve-noprefix c=8      175.6 out tok/s    2.75 req/s  TTFT p50    172.5 ms  p95    305.0 ms  TPOT   41.4 ms
+  loopserve-noprefix c=16     236.3 out tok/s    3.70 req/s  TTFT p50    190.3 ms  p95    495.6 ms  TPOT   60.3 ms
+  loopserve-noprefix c=32     279.1 out tok/s    4.38 req/s  TTFT p50    221.9 ms  p95   1747.3 ms  TPOT  102.9 ms
+[transformers] The following generation flags are not valid and may be ignored: ['temperature', 'top_p', 'top_k']. Set `TRANSFORMERS_VERBOSITY=info` for more details.
+                  hf c=1       28.0 out tok/s    0.44 req/s  TTFT p50    481.9 ms  p95    925.3 ms  TPOT   28.2 ms
+                  hf c=2       55.8 out tok/s    0.87 req/s  TTFT p50    335.2 ms  p95    537.7 ms  TPOT   26.8 ms
+                  hf c=4       85.8 out tok/s    1.34 req/s  TTFT p50    731.8 ms  p95   1156.0 ms  TPOT   27.3 ms
+                  hf c=8      108.3 out tok/s    1.70 req/s  TTFT p50   1575.5 ms  p95   2434.8 ms  TPOT   35.3 ms
+                  hf c=16     115.1 out tok/s    1.80 req/s  TTFT p50   3162.3 ms  p95   5102.1 ms  TPOT   62.1 ms
+                  hf c=32     115.7 out tok/s    1.81 req/s  TTFT p50   6395.8 ms  p95  10367.9 ms  TPOT  119.2 ms
+[exit 0 after 3330 s]
+$ loopserve bench run --workload sharegpt --device cuda --dtype float16 --requests 128 --concurrency 1,2,4,8,16,32 --kv-gb 4 --out results/sharegpt.json
+           loopserve c=1       42.4 out tok/s    0.27 req/s  TTFT p50     25.8 ms  p95     73.0 ms  TPOT   23.5 ms
+           loopserve c=2       81.3 out tok/s    0.51 req/s  TTFT p50     25.3 ms  p95     77.5 ms  TPOT   24.2 ms
+           loopserve c=4      154.1 out tok/s    0.98 req/s  TTFT p50     25.4 ms  p95     74.2 ms  TPOT   24.8 ms
+           loopserve c=8      272.6 out tok/s    1.73 req/s  TTFT p50     25.3 ms  p95    274.9 ms  TPOT   25.9 ms
+           loopserve c=16     453.0 out tok/s    2.87 req/s  TTFT p50     25.7 ms  p95    593.4 ms  TPOT   27.8 ms
+           loopserve c=32     659.0 out tok/s    4.17 req/s  TTFT p50     28.9 ms  p95   1360.6 ms  TPOT   32.1 ms
+  loopserve-noprefix c=1       42.4 out tok/s    0.27 req/s  TTFT p50     25.3 ms  p95     74.8 ms  TPOT   23.5 ms
+  loopserve-noprefix c=2       81.6 out tok/s    0.52 req/s  TTFT p50     25.3 ms  p95     78.9 ms  TPOT   24.2 ms
+  loopserve-noprefix c=4      152.5 out tok/s    0.97 req/s  TTFT p50     25.5 ms  p95     72.9 ms  TPOT   25.1 ms
+  loopserve-noprefix c=8      270.5 out tok/s    1.71 req/s  TTFT p50     25.6 ms  p95    270.8 ms  TPOT   26.0 ms
+  loopserve-noprefix c=16     450.8 out tok/s    2.85 req/s  TTFT p50     25.7 ms  p95    591.8 ms  TPOT   27.9 ms
+  loopserve-noprefix c=32     654.4 out tok/s    4.14 req/s  TTFT p50     28.7 ms  p95   1367.7 ms  TPOT   32.4 ms
+[transformers] The following generation flags are not valid and may be ignored: ['temperature', 'top_p', 'top_k']. Set `TRANSFORMERS_VERBOSITY=info` for more details.
+                  hf c=1       34.5 out tok/s    0.22 req/s  TTFT p50     35.3 ms  p95    209.3 ms  TPOT   28.8 ms
+                  hf c=2       51.0 out tok/s    0.32 req/s  TTFT p50     48.3 ms  p95    201.4 ms  TPOT   27.4 ms
+                  hf c=4       75.3 out tok/s    0.48 req/s  TTFT p50    183.3 ms  p95    494.0 ms  TPOT   27.9 ms
+                  hf c=8      109.6 out tok/s    0.69 req/s  TTFT p50    447.7 ms  p95   1340.3 ms  TPOT   29.0 ms
+                  hf c=16     113.6 out tok/s    0.72 req/s  TTFT p50   1310.9 ms  p95   2705.0 ms  TPOT   42.4 ms
+                  hf c=32      89.7 out tok/s    0.57 req/s  TTFT p50   3814.1 ms  p95   5369.7 ms  TPOT   93.3 ms
+[exit 0 after 3870 s]
+/usr/local/lib/python3.13/dist-packages/mistune.py:435: SyntaxWarning: invalid escape sequence '\|'
+  cells[i][c] = re.sub('\\\\\|', '|', cell)
+/usr/local/lib/python3.13/dist-packages/nbconvert/filters/filter_links.py:36: SyntaxWarning: invalid escape sequence '\_'
+  text = re.sub(r'_', '\_', text) # Escape underscores in display text
+[NbConvertApp] Converting notebook __script__.ipynb to html
+[NbConvertApp] Writing 310668 bytes to __results__.html

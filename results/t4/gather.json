@@ -1,0 +1,123 @@
+{
+ "meta": {
+  "dtype": "float16",
+  "hardware": {
+   "device": "cuda",
+   "torch": "2.11.0+cu130",
+   "python": "3.13.16",
+   "machine": "x86_64",
+   "gpu": "Tesla T4"
+  },
+  "started": "2026-12-15T21:01:40+00:00"
+ },
+ "rows": [
+  {
+   "batch": 1,
+   "ctx": 256,
+   "paged_us": 105.4553999995278,
+   "paged_naive_us": 93.18602000007559,
+   "contiguous_us": 55.33958000000894,
+   "gather_us": 37.082380000583726,
+   "paged_over_contiguous": 1.9056053551456438
+  },
+  {
+   "batch": 1,
+   "ctx": 1024,
+   "paged_us": 176.1188199998287,
+   "paged_naive_us": 178.9811200001168,
+   "contiguous_us": 166.57341999916753,
+   "gather_us": 30.21171999989747,
+   "paged_over_contiguous": 1.057304460703928
+  },
+  {
+   "batch": 1,
+   "ctx": 4096,
+   "paged_us": 622.8814400003557,
+   "paged_naive_us": 602.2025400000075,
+   "contiguous_us": 529.6162399997684,
+   "gather_us": 32.44448000032207,
+   "paged_over_contiguous": 1.1760995848628588
+  },
+  {
+   "batch": 4,
+   "ctx": 256,
+   "paged_us": 113.59326000047076,
+   "paged_naive_us": 94.71314000052189,
+   "contiguous_us": 51.86839999964832,
+   "gather_us": 29.246699999703196,
+   "paged_over_contiguous": 2.1900282253017433
+  },
+  {
+   "batch": 4,
+   "ctx": 1024,
+   "paged_us": 163.02718000019922,
+   "paged_naive_us": 176.68937999928858,
+   "contiguous_us": 146.7272200000025,
+   "gather_us": 32.00131999960831,
+   "paged_over_contiguous": 1.111090225795844
+  },
+  {
+   "batch": 4,
+   "ctx": 4096,
+   "paged_us": 648.2072599999356,
+   "paged_naive_us": 684.4249599998875,
+   "contiguous_us": 576.7831599996498,
+   "gather_us": 75.79106000093816,
+   "paged_over_contiguous": 1.1238318053535563
+  },
+  {
+   "batch": 16,
+   "ctx": 256,
+   "paged_us": 115.78854000049432,
+   "paged_naive_us": 91.73637999992934,
+   "contiguous_us": 51.96206000050552,
+   "gather_us": 32.421339999473275,
+   "paged_over_contiguous": 2.2283285150621026
+  },
+  {
+   "batch": 16,
+   "ctx": 1024,
+   "paged_us": 168.4485800001312,
+   "paged_naive_us": 177.75582000012946,
+   "contiguous_us": 99.22039999992194,
+   "gather_us": 76.5913800000817,
+   "paged_over_contiguous": 1.6977212347487385
+  },
+  {
+   "batch": 16,
+   "ctx": 4096,
+   "paged_us": 657.2678400004861,
+   "paged_naive_us": 710.6362000001809,
+   "contiguous_us": 398.6801000007745,
+   "gather_us": 285.8391400002347,
+   "paged_over_contiguous": 1.6486095995240526
+  },
+  {
+   "batch": 64,
+   "ctx": 256,
+   "paged_us": 159.71123999975134,
+   "paged_naive_us": 171.80494000058388,
+   "contiguous_us": 86.13541999920926,
+   "gather_us": 76.2121599996135,
+   "paged_over_contiguous": 1.8541877429890923
+  },
+  {
+   "batch": 64,
+   "ctx": 1024,
+   "paged_us": 555.9903799996846,
+   "paged_naive_us": 604.2526199996701,
+   "contiguous_us": 279.3211400000928,
+   "gather_us": 284.7132199997304,
+   "paged_over_contiguous": 1.9905059101487983
+  },
+  {
+   "batch": 64,
+   "ctx": 4096,
+   "paged_us": 2177.7268200003164,
+   "paged_naive_us": 2367.9263799999717,
+   "contiguous_us": 1062.5432199992701,
+   "gather_us": 1114.8920200002976,
+   "paged_over_contiguous": 2.049541871813753
+  }
+ ]
+}
