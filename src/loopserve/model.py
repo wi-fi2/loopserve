@@ -28,11 +28,12 @@ class AttnBatch:
 
     positions: torch.Tensor  # [T] absolute position of each new token
     slot_mapping: torch.Tensor  # [T] flat cache slot each new token's K/V is written to
-    kv_slots: torch.Tensor  # [B, L] flat cache slots of each sequence's context, padded
+    kv_blocks: torch.Tensor  # [B * max_blocks] each sequence's block table, padded with block 0
     q_index: torch.Tensor  # [B, Q] index into the T new tokens, padded with 0
     out_index: torch.Tensor | None  # [T] rows of the flattened [B*Q] output that are real tokens; None if all are
-    mask: torch.Tensor  # [B, 1, Q, L] True where a query may attend to a key
+    mask: torch.Tensor  # [B, 1, Q, max_blocks * block_size] True where a query may attend to a key
     last_index: torch.Tensor  # [B] index into T of each sequence's last new token
+    block_size: int
 
 
 def make_attn_batch(
@@ -50,7 +51,7 @@ def make_attn_batch(
         raise ValueError("every sequence needs at least one new token")
     if any(e > len(t) * block_size for t, e in zip(block_tables, ends)):
         raise ValueError("block table too short for the context")
-    q_len, kv_len = max(n_new), max(ends)
+    q_len = max(n_new)
     max_blocks = max(len(t) for t in block_tables)
     bt = torch.tensor([t + [0] * (max_blocks - len(t)) for t in block_tables], dtype=torch.long)
     starts_t, ends_t, n_t = (torch.tensor(x, dtype=torch.long) for x in (starts, ends, n_new))
@@ -72,17 +73,17 @@ def make_attn_batch(
     bt, ends_t, q_pos, q_index, positions, slot_mapping, out_index, last_index = packed.split([p.numel() for p in parts])
     bt, q_pos, q_index = bt.view(b, max_blocks), q_pos.view(b, q_len), q_index.view(b, q_len)
 
-    kv_slots = (bt[:, :, None] * block_size + torch.arange(block_size, device=device)).reshape(b, -1)[:, :kv_len]
-    kv_pos = torch.arange(kv_len, device=device)
+    kv_pos = torch.arange(max_blocks * block_size, device=device)
     mask = (kv_pos[None, None, :] <= q_pos[:, :, None]) & (kv_pos[None, None, :] < ends_t[:, None, None])
     return AttnBatch(
         positions=positions,
         slot_mapping=slot_mapping,
-        kv_slots=kv_slots,
+        kv_blocks=bt.flatten(),
         q_index=q_index,
         out_index=None if out_index.numel() == b * q_len else out_index,
         mask=mask[:, None],
         last_index=last_index,
+        block_size=block_size,
     )
 
 
@@ -141,10 +142,13 @@ class Attention(nn.Module):
 
         k_cache.index_copy_(0, batch.slot_mapping, k)
         v_cache.index_copy_(0, batch.slot_mapping, v)
-        keys = k_cache[batch.kv_slots].transpose(1, 2)  # [B, kvh, L, d]  <- the paged gather
-        values = v_cache[batch.kv_slots].transpose(1, 2)
-
+        # The paged gather: whole blocks, by block table. index_select, not k_cache[slots]: on MPS
+        # advanced indexing was 10x slower for the same copy (see `loopserve bench gather`).
         b, q_len = batch.q_index.shape
+        bs = batch.block_size
+        keys = k_cache.view(-1, bs, kvh, d).index_select(0, batch.kv_blocks).view(b, -1, kvh, d).transpose(1, 2)
+        values = v_cache.view(-1, bs, kvh, d).index_select(0, batch.kv_blocks).view(b, -1, kvh, d).transpose(1, 2)
+
         qb = q[batch.q_index]  # [B, Q, h, d]
         if q_len == 1:
             # Decode: fold the query heads that share a KV head into the query axis, so the

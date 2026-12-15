@@ -171,7 +171,8 @@ def gather_microbench(
     block_size: int = 16,
     iters: int = 50,
 ) -> list[dict]:
-    """One layer's decode attention, with keys/values gathered through block tables (paged) versus
+    """One layer's decode attention, with keys/values gathered through block tables (paged: whole
+    blocks by ``index_select``, as the engine does; paged_naive: per-token advanced indexing) versus
     read from a contiguous per-sequence buffer. Shapes default to Qwen2.5-0.5B's attention."""
     import torch.nn.functional as F
 
@@ -191,7 +192,15 @@ def gather_microbench(
             k_contig = torch.randn(b, kv_heads, n, head_dim, device=device, dtype=dtype)
             v_contig = torch.randn_like(k_contig)
 
-            def paged(q=q, k_pool=k_pool, v_pool=v_pool, slots=slots, mask=mask):
+            blocks = perm.flatten()
+            kb, vb = k_pool.view(num_blocks, block_size, kv_heads, head_dim), v_pool.view(num_blocks, block_size, kv_heads, head_dim)
+
+            def paged(q=q, kb=kb, vb=vb, blocks=blocks, mask=mask, b=b, n=n):  # what the engine does
+                k = kb.index_select(0, blocks).view(b, -1, kv_heads, head_dim)[:, :n].transpose(1, 2)
+                v = vb.index_select(0, blocks).view(b, -1, kv_heads, head_dim)[:, :n].transpose(1, 2)
+                return F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
+
+            def paged_naive(q=q, k_pool=k_pool, v_pool=v_pool, slots=slots, mask=mask):  # per-token advanced indexing
                 k = k_pool[slots].transpose(1, 2)
                 v = v_pool[slots].transpose(1, 2)
                 return F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
@@ -199,15 +208,17 @@ def gather_microbench(
             def contiguous(q=q, k=k_contig, v=v_contig, mask=mask):
                 return F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
 
-            def gather_only(k_pool=k_pool, v_pool=v_pool, slots=slots):
-                return k_pool[slots], v_pool[slots]
+            def gather_only(kb=kb, vb=vb, blocks=blocks):
+                return kb.index_select(0, blocks), vb.index_select(0, blocks)
 
-            t_paged, t_contig, t_gather = (_time(f, device, iters) for f in (paged, contiguous, gather_only))
+            fns = (paged, paged_naive, contiguous, gather_only)
+            t_paged, t_naive, t_contig, t_gather = (_time(f, device, iters) for f in fns)
             rows.append(
                 {
                     "batch": b,
                     "ctx": n,
                     "paged_us": 1e6 * t_paged,
+                    "paged_naive_us": 1e6 * t_naive,
                     "contiguous_us": 1e6 * t_contig,
                     "gather_us": 1e6 * t_gather,
                     "paged_over_contiguous": t_paged / t_contig,

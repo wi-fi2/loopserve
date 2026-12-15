@@ -242,7 +242,8 @@ def cmd_bench_gather(a) -> int:
     rows = gather_microbench(_ints(a.batch), _ints(a.ctx), device, dtype, iters=a.iters)
     for r in rows:
         print(
-            f"B={r['batch']:<4} ctx={r['ctx']:<6} paged {r['paged_us']:9.1f} us  contiguous {r['contiguous_us']:9.1f} us  "
+            f"B={r['batch']:<4} ctx={r['ctx']:<6} paged {r['paged_us']:9.1f} us  naive {r['paged_naive_us']:9.1f} us  "
+            f"contiguous {r['contiguous_us']:9.1f} us  "
             f"gather {r['gather_us']:9.1f} us  ratio {r['paged_over_contiguous']:.2f}"
         )
     if a.out:
@@ -286,11 +287,15 @@ def cmd_bench_report(a) -> int:
             print(
                 f"**paged gather vs contiguous**, one decode attention layer, {hw.get('gpu', hw['device'])} {doc['meta']['dtype']}\n"
             )
-            print("| batch | ctx | paged us | contiguous us | gather only us | paged / contiguous |\n|---:|---:|---:|---:|---:|---:|")
+            print(
+                "| batch | ctx | paged (index_select) us | paged (advanced indexing) us | contiguous us "
+                "| gather only us | paged / contiguous |"
+            )
+            print("|---:|---:|---:|---:|---:|---:|---:|")
             for r in doc["rows"]:
                 print(
-                    f"| {r['batch']} | {r['ctx']} | {r['paged_us']:.0f} | {r['contiguous_us']:.0f} | {r['gather_us']:.0f} | "
-                    f"{r['paged_over_contiguous']:.2f} |"
+                    f"| {r['batch']} | {r['ctx']} | {r['paged_us']:.0f} | {r.get('paged_naive_us', float('nan')):.0f} | "
+                    f"{r['contiguous_us']:.0f} | {r['gather_us']:.0f} | {r['paged_over_contiguous']:.2f} |"
                 )
         else:
             print(report_markdown(doc))
