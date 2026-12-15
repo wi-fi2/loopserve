@@ -136,7 +136,6 @@ def hardware_info(device: torch.device) -> dict:
     if device.type == "cuda":
         info["gpu"] = torch.cuda.get_device_name(device)
     elif device.type == "mps":
-        info["gpu"] = "Apple " + platform.processor() + " (MPS)"
         try:
             import subprocess
 

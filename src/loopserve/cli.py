@@ -257,11 +257,17 @@ def cmd_bench_gather(a) -> int:
     return 0
 
 
+def _hw_label(hw: dict) -> str:
+    if hw["device"] == "mps":
+        return f"{hw.get('chip', 'Apple silicon')} (MPS)"
+    return hw.get("gpu", hw["device"])
+
+
 def report_markdown(doc: dict) -> str:
     m = doc["meta"]
     hw = m["hardware"]
     lines = [
-        f"**{m['workload']}** on {hw.get('gpu', hw['device'])}, {m['model']} {m['dtype']}",
+        f"**{m['workload']}** on {_hw_label(hw)}, {m['model']} {m['dtype']}",
         "",
         "| engine | conc. | out tok/s | req/s | TTFT p50 ms | TTFT p95 ms | TPOT mean ms | prompt tokens computed | peak mem GiB |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -284,9 +290,7 @@ def cmd_bench_report(a) -> int:
         doc = json.loads(Path(f).read_text())
         if "rows" in doc:
             hw = doc["meta"]["hardware"]
-            print(
-                f"**paged gather vs contiguous**, one decode attention layer, {hw.get('gpu', hw['device'])} {doc['meta']['dtype']}\n"
-            )
+            print(f"**paged gather vs contiguous**, one decode attention layer, {_hw_label(hw)} {doc['meta']['dtype']}\n")
             print(
                 "| batch | ctx | paged (index_select) us | paged (advanced indexing) us | contiguous us "
                 "| gather only us | paged / contiguous |"
