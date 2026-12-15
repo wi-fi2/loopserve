@@ -30,7 +30,7 @@ class AttnBatch:
     slot_mapping: torch.Tensor  # [T] flat cache slot each new token's K/V is written to
     kv_slots: torch.Tensor  # [B, L] flat cache slots of each sequence's context, padded
     q_index: torch.Tensor  # [B, Q] index into the T new tokens, padded with 0
-    q_valid: torch.Tensor  # [B, Q] False on padding
+    out_index: torch.Tensor | None  # [T] rows of the flattened [B*Q] output that are real tokens; None if all are
     mask: torch.Tensor  # [B, 1, Q, L] True where a query may attend to a key
     last_index: torch.Tensor  # [B] index into T of each sequence's last new token
 
@@ -41,40 +41,48 @@ def make_attn_batch(
     """Build the batch metadata for sequences whose tokens ``starts[i]:ends[i]`` are new this step.
 
     Tokens before ``starts[i]`` must already be in the cache. ``block_tables[i]`` must cover
-    ``ends[i]`` tokens.
+    ``ends[i]`` tokens. The index arithmetic runs on the CPU and reaches the device in one copy:
+    data-dependent indexing on the device (boolean masks) would stall it once per layer.
     """
     b = len(block_tables)
-    max_blocks = max(len(t) for t in block_tables)
-    bt = torch.zeros(b, max_blocks, dtype=torch.long)
-    for i, t in enumerate(block_tables):
-        bt[i, : len(t)] = torch.tensor(t, dtype=torch.long)
-    starts_t = torch.tensor(starts, dtype=torch.long)
-    ends_t = torch.tensor(ends, dtype=torch.long)
-    n_new = ends_t - starts_t
-    if (n_new <= 0).any():
+    n_new = [e - s for s, e in zip(starts, ends)]
+    if min(n_new) <= 0:
         raise ValueError("every sequence needs at least one new token")
-    if (ends_t > torch.tensor([len(t) for t in block_tables]) * block_size).any():
+    if any(e > len(t) * block_size for t, e in zip(block_tables, ends)):
         raise ValueError("block table too short for the context")
-    q_len, kv_len = int(n_new.max()), int(ends_t.max())
+    q_len, kv_len = max(n_new), max(ends)
+    max_blocks = max(len(t) for t in block_tables)
+    bt = torch.tensor([t + [0] * (max_blocks - len(t)) for t in block_tables], dtype=torch.long)
+    starts_t, ends_t, n_t = (torch.tensor(x, dtype=torch.long) for x in (starts, ends, n_new))
 
-    bt, starts_t, ends_t, n_new = (x.to(device) for x in (bt, starts_t, ends_t, n_new))
-    kv_slots = (bt[:, :, None] * block_size + torch.arange(block_size, device=device)).reshape(b, -1)[:, :kv_len]
-    ar_q = torch.arange(q_len, device=device)
+    ar_q = torch.arange(q_len)
     q_pos = starts_t[:, None] + ar_q  # [B, Q]
     q_valid = q_pos < ends_t[:, None]
-    q_pos = torch.where(q_valid, q_pos, torch.zeros_like(q_pos))
+    q_pos = torch.where(q_valid, q_pos, 0)
+    offsets = torch.cumsum(n_t, 0) - n_t
+    q_index = torch.where(q_valid, offsets[:, None] + ar_q, 0)
+    out_index = q_valid.flatten().nonzero().squeeze(1)
+    positions = q_pos.flatten()[out_index]
+    seq_of_token = torch.arange(b).repeat_interleave(n_t)
+    slot_mapping = bt[seq_of_token, positions // block_size] * block_size + positions % block_size
+    last_index = offsets + n_t - 1
+
+    parts = [bt.flatten(), ends_t, q_pos.flatten(), q_index.flatten(), positions, slot_mapping, out_index, last_index]
+    packed = torch.cat(parts).to(device)
+    bt, ends_t, q_pos, q_index, positions, slot_mapping, out_index, last_index = packed.split([p.numel() for p in parts])
+    bt, q_pos, q_index = bt.view(b, max_blocks), q_pos.view(b, q_len), q_index.view(b, q_len)
+
+    kv_slots = (bt[:, :, None] * block_size + torch.arange(block_size, device=device)).reshape(b, -1)[:, :kv_len]
     kv_pos = torch.arange(kv_len, device=device)
     mask = (kv_pos[None, None, :] <= q_pos[:, :, None]) & (kv_pos[None, None, :] < ends_t[:, None, None])
-    offsets = torch.cumsum(n_new, 0) - n_new
-    q_index = torch.where(q_valid, offsets[:, None] + ar_q, torch.zeros_like(q_pos))
     return AttnBatch(
-        positions=q_pos[q_valid],
-        slot_mapping=kv_slots.gather(1, q_pos)[q_valid],
+        positions=positions,
+        slot_mapping=slot_mapping,
         kv_slots=kv_slots,
         q_index=q_index,
-        q_valid=q_valid,
+        out_index=None if out_index.numel() == b * q_len else out_index,
         mask=mask[:, None],
-        last_index=offsets + n_new - 1,
+        last_index=last_index,
     )
 
 
@@ -143,14 +151,16 @@ class Attention(nn.Module):
             # gathered keys and values are used as they are, without repeating them per head.
             qb = qb.view(b, kvh, groups, d)
             out = F.scaled_dot_product_attention(qb, keys, values, attn_mask=batch.mask)
-            out = out.reshape(b, 1, h * d)
+            out = out.reshape(b, h * d)
         else:
             qb = qb.transpose(1, 2)
             keys = keys.repeat_interleave(groups, dim=1)
             values = values.repeat_interleave(groups, dim=1)
             out = F.scaled_dot_product_attention(qb, keys, values, attn_mask=batch.mask)
-            out = out.transpose(1, 2).reshape(b, q_len, h * d)
-        return self.o_proj(out[batch.q_valid])
+            out = out.transpose(1, 2).reshape(b * q_len, h * d)
+            if batch.out_index is not None:
+                out = out.index_select(0, batch.out_index)
+        return self.o_proj(out)
 
 
 class MLP(nn.Module):

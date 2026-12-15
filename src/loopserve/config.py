@@ -60,7 +60,7 @@ def tiny_config_dict() -> dict:
     """A small random-weight Qwen2 config, for tests that must run without a download."""
     return {
         "model_type": "qwen2",
-        "vocab_size": 512,
+        "vocab_size": 32000,
         "hidden_size": 64,
         "intermediate_size": 128,
         "num_hidden_layers": 2,

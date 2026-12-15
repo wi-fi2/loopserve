@@ -18,9 +18,12 @@ from .engine import device_sync
 
 class HFRunner:
     def __init__(self, model_path: str, device: torch.device, dtype: torch.dtype, on_step=None):
+        import transformers
         from transformers import AutoModelForCausalLM, GenerationConfig
 
-        self.model = AutoModelForCausalLM.from_pretrained(model_path, dtype=dtype, attn_implementation="sdpa")
+        major, minor = (int(x) for x in transformers.__version__.split(".")[:2])
+        dtype_kw = "dtype" if (major, minor) >= (4, 56) else "torch_dtype"  # renamed in 4.56
+        self.model = AutoModelForCausalLM.from_pretrained(model_path, **{dtype_kw: dtype}, attn_implementation="sdpa")
         self.model = self.model.to(device).eval()
         self.device = device
         self.pad_id = 0

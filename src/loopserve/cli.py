@@ -106,6 +106,7 @@ def _specs(a):
 
 def cmd_bench_run(a) -> int:
     from .bench import MemTracker, hardware_info, run_engine, run_hf, summarize
+    from .config import ModelConfig
     from .engine import Engine
     from .hf_baseline import HFRunner
     from .model import load_model, resolve_model_path
@@ -139,62 +140,73 @@ def cmd_bench_run(a) -> int:
     def save():
         out.write_text(json.dumps(doc, indent=1))
 
+    cfg = ModelConfig.from_pretrained(path)
+    kv_bytes_per_token = cfg.kv_bytes_per_token(torch.finfo(dtype).bits // 8)
+
+    def run_hf_once(runner, c):
+        mem = MemTracker(device)
+        runner.on_step = mem.sample
+        t0 = time.perf_counter()
+        records, kv_tokens = run_hf(runner, make_jobs(a.workload, agent, sharegpt), c)
+        wall = time.perf_counter() - t0
+        return summarize(records, wall) | {"peak_mem_bytes": mem.peak_bytes(), "kv_peak_bytes": kv_tokens * kv_bytes_per_token}
+
+    def run_engine_once(model, c, prefix_cache):
+        engine = Engine.with_kv_budget(
+            model,
+            int(a.kv_gb * 2**30),
+            a.block_size,
+            max_num_seqs=c,
+            max_prefill_tokens=a.max_prefill_tokens,
+            prefix_cache=prefix_cache,
+        )
+        engine.generate([[1000 + i for i in range(64)]] * 2, 8, ignore_eos=True)  # warm-up
+        engine.stats = type(engine.stats)()
+        engine.scheduler.num_preemptions = 0
+        if engine.radix is not None:  # start cold: drop the warm-up's cached blocks
+            engine.radix.evict(engine.allocator.num_blocks)
+        mem = MemTracker(device)
+        t0 = time.perf_counter()
+        records = run_engine(engine, make_jobs(a.workload, agent, sharegpt), c, mem)
+        wall = time.perf_counter() - t0
+        st = engine.stats
+        return summarize(records, wall) | {
+            "peak_mem_bytes": mem.peak_bytes(),
+            "kv_pool_bytes": engine.cache.nbytes,
+            "kv_peak_bytes": st.peak_blocks_used * a.block_size * kv_bytes_per_token,
+            "prefill_steps": st.prefill_steps,
+            "decode_steps": st.decode_steps,
+            "prefill_time_s": st.prefill_time,
+            "decode_time_s": st.decode_time,
+            "cached_prompt_tokens": st.cached_tokens,
+            "computed_prompt_tokens": st.computed_tokens,
+            "mean_decode_batch": (sum(st.decode_batch_sizes) / len(st.decode_batch_sizes)) if st.decode_batch_sizes else 0,
+            "preemptions": engine.scheduler.num_preemptions,
+        }
+
     for name in a.engines.split(","):
         if name == "hf":
-            runner = HFRunner(str(path), device, dtype)
-            runner.generate_batch([[1000 + i for i in range(64)]] * 2, [8, 8])  # warm-up
+            target = HFRunner(str(path), device, dtype)
+            target.generate_batch([[1000 + i for i in range(64)]] * 2, [8, 8])  # warm-up
+        elif name in ("loopserve", "loopserve-noprefix"):
+            target = load_model(str(path), dtype, device)
         else:
-            model = load_model(str(path), dtype, device)
+            raise SystemExit(f"unknown engine {name!r}")
         for c in _ints(a.concurrency):
-            jobs = make_jobs(a.workload, agent, sharegpt)
             _free(device)
-            mem = MemTracker(device)
-            if name == "hf":
-                runner.on_step = mem.sample
-                t0 = time.perf_counter()
-                records, kv_tokens = run_hf(runner, jobs, c)
-                wall = time.perf_counter() - t0
-                extra = {
-                    "kv_peak_bytes": kv_tokens
-                    * runner.model.config.num_hidden_layers
-                    * 2
-                    * runner.model.config.num_key_value_heads
-                    * (runner.model.config.hidden_size // runner.model.config.num_attention_heads)
-                    * torch.finfo(dtype).bits
-                    // 8
-                }
-            else:
-                engine = Engine.with_kv_budget(
-                    model,
-                    int(a.kv_gb * 2**30),
-                    a.block_size,
-                    max_num_seqs=max(c, 1),
-                    max_prefill_tokens=a.max_prefill_tokens,
-                    prefix_cache=(name == "loopserve"),
-                )
-                engine.generate([[1000 + i for i in range(64)]] * 2, 8, ignore_eos=True)  # warm-up
-                engine.stats = type(engine.stats)()
-                if engine.radix is not None:  # start cold: drop the warm-up's cached blocks
-                    engine.radix.evict(engine.allocator.num_blocks)
-                t0 = time.perf_counter()
-                records = run_engine(engine, jobs, c, mem)
-                wall = time.perf_counter() - t0
-                st = engine.stats
-                block_bytes = model.cfg.kv_bytes_per_token(torch.finfo(dtype).bits // 8) * a.block_size
-                extra = {
-                    "kv_pool_bytes": engine.cache.nbytes,
-                    "kv_peak_bytes": st.peak_blocks_used * block_bytes,
-                    "prefill_steps": st.prefill_steps,
-                    "decode_steps": st.decode_steps,
-                    "prefill_time_s": st.prefill_time,
-                    "decode_time_s": st.decode_time,
-                    "cached_prompt_tokens": st.cached_tokens,
-                    "computed_prompt_tokens": st.computed_tokens,
-                    "mean_decode_batch": (sum(st.decode_batch_sizes) / len(st.decode_batch_sizes)) if st.decode_batch_sizes else 0,
-                    "preemptions": engine.scheduler.num_preemptions,
-                }
-                del engine
-            row = {"engine": name, "concurrency": c, **summarize(records, wall), "peak_mem_bytes": mem.peak_bytes(), **extra}
+            try:
+                if name == "hf":
+                    stats = run_hf_once(target, c)
+                else:
+                    stats = run_engine_once(target, c, prefix_cache=(name == "loopserve"))
+            except RuntimeError as e:  # recorded, not hidden: a static batch can outgrow the device
+                if "out of memory" not in str(e).lower():
+                    raise
+                doc["runs"].append({"engine": name, "concurrency": c, "error": f"out of memory: {str(e)[:200]}"})
+                save()
+                print(f"{name:>20} c={c:<3} out of memory", flush=True)
+                continue
+            row = {"engine": name, "concurrency": c, **stats}
             doc["runs"].append(row)
             save()
             print(
@@ -202,10 +214,7 @@ def cmd_bench_run(a) -> int:
                 f"TTFT p50 {row['ttft_p50_ms']:8.1f} ms  p95 {row['ttft_p95_ms']:8.1f} ms  TPOT {row['tpot_mean_ms']:6.1f} ms",
                 flush=True,
             )
-        if name == "hf":
-            del runner
-        else:
-            del model
+        del target
         _free(device)
     return 0
 
@@ -241,6 +250,9 @@ def report_markdown(doc: dict) -> str:
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in doc["runs"]:
+        if "error" in r:
+            lines.append(f"| {r['engine']} | {r['concurrency']} | {r['error'].split(':')[0]} | | | | | | |")
+            continue
         computed = r.get("computed_prompt_tokens", r["prompt_tokens"])
         lines.append(
             f"| {r['engine']} | {r['concurrency']} | {r['output_tok_s']:.1f} | {r['req_s']:.2f} | {r['ttft_p50_ms']:.0f} | "
