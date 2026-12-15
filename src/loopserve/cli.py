@@ -150,8 +150,11 @@ def cmd_bench_run(a) -> int:
         },
         "runs": [],
     }
-    if out.exists() and a.append:
-        doc["runs"] = json.loads(out.read_text())["runs"]
+    if out.exists() and a.append:  # keep the first run's metadata and note what was added to it
+        old = json.loads(out.read_text())
+        added = {k: doc["meta"][k] for k in ("commit", "started", "argv")}
+        doc = {"meta": old["meta"], "runs": old["runs"]}
+        doc["meta"].setdefault("appended", []).append(added)
 
     def save():
         out.write_text(json.dumps(doc, indent=1))

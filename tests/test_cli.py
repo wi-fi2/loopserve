@@ -39,6 +39,14 @@ def test_bench_run_all_engines_and_report(tiny_checkpoint, tmp_path, capsys):
     assert main(["bench", "report", str(out)]) == 0
     assert "| loopserve | 2 |" in capsys.readouterr().out
 
+    # --append adds runs and keeps the first run's metadata
+    first_started = doc["meta"]["started"]
+    more = [x if x != "1,2" else "3" for x in args] + ["--engines", "loopserve", "--append"]
+    assert main(more) == 0
+    doc = json.loads(out.read_text())
+    assert len(doc["runs"]) == 7 and doc["runs"][-1]["concurrency"] == 3
+    assert doc["meta"]["started"] == first_started and "--append" in doc["meta"]["appended"][0]["argv"]
+
 
 def test_bench_gather_writes_rows(tmp_path):
     out = tmp_path / "gather.json"
