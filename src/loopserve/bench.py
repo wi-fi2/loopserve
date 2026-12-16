@@ -63,6 +63,8 @@ def run_engine(engine: Engine, jobs: list[Job], concurrency: int, mem: MemTracke
         if mem is not None:
             mem.sample()
         for seq in finished:
+            if len(seq.output) != seq.max_new_tokens:  # every engine must do the trace's work
+                raise RuntimeError(f"request {seq.seq_id} produced {len(seq.output)} of {seq.max_new_tokens} tokens")
             records.append(
                 Record(seq.arrival, seq.first_token_time, seq.finish_time, len(seq.prompt), len(seq.output), seq.num_cached_tokens)
             )
@@ -93,6 +95,8 @@ def run_hf(runner, jobs: list[Job], concurrency: int) -> tuple[list[Record], int
             peak_kv_tokens = max(peak_kv_tokens, len(prompts) * (max(map(len, prompts)) + max(max_new)))
             nxt = []
             for (job, (prompt, m)), out in zip(reqs, outs):
+                if len(out) != m:
+                    raise RuntimeError(f"HF produced {len(out)} of {m} tokens")
                 records.append(Record(t0, times[0], times[m - 1], len(prompt), m))
                 r = job.next(out)
                 if r is not None:
