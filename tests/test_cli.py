@@ -116,3 +116,25 @@ def test_chat_ids_accepts_list_and_mapping():
     assert _chat_ids(Tok([5, 6, 7]), "x") == [5, 6, 7]
     assert _chat_ids(Tok(BatchEncoding({"input_ids": [5, 6], "attention_mask": [1, 1]})), "x") == [5, 6]
     assert _chat_ids(Tok({"input_ids": [[5, 6]]}), "x") == [5, 6]
+
+
+def test_bench_run_repeats_warmup_and_memory_pressure(tiny_checkpoint, tmp_path, capsys):
+    out = tmp_path / "kv.json"
+    args = ["bench", "run", "--workload", "agent", "--model", str(tiny_checkpoint), "--device", "cpu", "--dtype", "float32"]
+    args += ["--trajectories", "4", "--steps", "2", "--system-len", "48", "--concurrency", "4", "--out", str(out)]
+    # a pool too small to keep the four trajectories' prefixes, then one that keeps them all
+    assert main(args + ["--engines", "loopserve,hf", "--repeats", "2", "--warmup-jobs", "1", "--kv-gb", "0.0005"]) == 0
+    assert main(args + ["--engines", "loopserve", "--kv-gb", "0.01", "--append"]) == 0
+    doc = json.loads(out.read_text())
+    assert doc["meta"]["generation"]["hf"]["eos_token_id"] is None
+    assert doc["meta"]["generation"]["loopserve"]["ignore_eos"] is True
+    runs = [r for r in doc["runs"] if r["engine"] == "loopserve"]
+    assert [(r["kv_gb"], r["repeat"]) for r in runs] == [(0.0005, 0), (0.0005, 1), (0.01, 0)]
+    small, big = runs[0], runs[2]
+    assert small["evicted_blocks"] > 0 and big["evicted_blocks"] == 0
+    for r in doc["runs"]:
+        assert len(r["per_request"]) == r["requests"] == 8
+        assert sum(x[4] for x in r["per_request"]) == r["output_tokens"]  # output lengths as the trace asks
+    assert main(["bench", "report", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert "| loopserve | 0.0005 | 4 | 2 |" in text and "min-max" in text

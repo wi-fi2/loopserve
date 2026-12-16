@@ -49,6 +49,20 @@ def _commit() -> str | None:
         return None
 
 
+def _model_revision(path: Path) -> str | None:
+    """The Hub commit of a cached checkpoint (its snapshot folder name), or None for a local folder."""
+    return path.name if path.parent.name == "snapshots" else None
+
+
+def _transformers_version() -> str | None:
+    try:
+        import transformers
+
+        return transformers.__version__
+    except ImportError:
+        return None
+
+
 def _free(device: torch.device) -> None:
     gc.collect()
     if device.type == "cuda":
@@ -156,15 +170,20 @@ def cmd_bench_run(a) -> int:
             "kv_gb": a.kv_gb,
             "block_size": a.block_size,
             "max_prefill_tokens": a.max_prefill_tokens,
+            "model_revision": _model_revision(path),
+            "transformers": _transformers_version(),
             "hardware": hardware_info(device),
             "started": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "argv": a.argv,
+            "repeats": a.repeats,
+            "warmup_jobs": a.warmup_jobs,
+            "generation": {"loopserve": {"decoding": "greedy (argmax)", "ignore_eos": True}},
         },
         "runs": [],
     }
     if out.exists() and a.append:  # keep the first run's metadata and note what was added to it
         old = json.loads(out.read_text())
-        added = {k: doc["meta"][k] for k in ("commit", "started", "argv")}
+        added = {k: doc["meta"][k] for k in ("commit", "started", "argv", "kv_gb", "repeats", "warmup_jobs")}
         doc = {"meta": old["meta"], "runs": old["runs"]}
         doc["meta"].setdefault("appended", []).append(added)
 
@@ -174,15 +193,36 @@ def cmd_bench_run(a) -> int:
     cfg = ModelConfig.from_pretrained(path)
     kv_bytes_per_token = cfg.kv_bytes_per_token(torch.finfo(dtype).bits // 8)
 
-    def run_hf_once(runner, c):
+    def jobs(limit=None):
+        js = make_jobs(a.workload, agent, sharegpt)
+        return js[:limit] if limit else js
+
+    def per_request(records, t0):  # one row per request: [arrival s, TTFT s, finish s, prompt len, output len, cached]
+        return [
+            [
+                round(r.arrival - t0, 6),
+                round(r.first_token - r.arrival, 6),
+                round(r.finish - t0, 6),
+                r.prompt_len,
+                r.out_len,
+                r.cached_tokens,
+            ]
+            for r in records
+        ]
+
+    def run_hf_once(runner, c, job_list):
         mem = MemTracker(device)
         runner.on_step = mem.sample
         t0 = time.perf_counter()
-        records, kv_tokens = run_hf(runner, make_jobs(a.workload, agent, sharegpt), c)
+        records, kv_tokens = run_hf(runner, job_list, c)
         wall = time.perf_counter() - t0
-        return summarize(records, wall) | {"peak_mem_bytes": mem.peak_bytes(), "kv_peak_bytes": kv_tokens * kv_bytes_per_token}
+        return summarize(records, wall) | {
+            "peak_mem_bytes": mem.peak_bytes(),
+            "kv_peak_bytes": kv_tokens * kv_bytes_per_token,  # calculated from the padded batch shapes
+            "per_request": per_request(records, t0),
+        }
 
-    def run_engine_once(model, c, prefix_cache):
+    def run_engine_once(model, c, prefix_cache, job_list):
         engine = Engine.with_kv_budget(
             model,
             int(a.kv_gb * 2**30),
@@ -196,9 +236,10 @@ def cmd_bench_run(a) -> int:
         engine.scheduler.num_preemptions = 0
         if engine.radix is not None:  # start cold: drop the warm-up's cached blocks
             engine.radix.evict(engine.allocator.num_blocks)
+            engine.radix.num_evicted = 0
         mem = MemTracker(device)
         t0 = time.perf_counter()
-        records = run_engine(engine, make_jobs(a.workload, agent, sharegpt), c, mem)
+        records = run_engine(engine, job_list, c, mem)
         wall = time.perf_counter() - t0
         st = engine.stats
         return summarize(records, wall) | {
@@ -213,47 +254,70 @@ def cmd_bench_run(a) -> int:
             "computed_prompt_tokens": st.computed_tokens,
             "mean_decode_batch": (sum(st.decode_batch_sizes) / len(st.decode_batch_sizes)) if st.decode_batch_sizes else 0,
             "preemptions": engine.scheduler.num_preemptions,
+            "kv_gb": a.kv_gb,
+            "kv_pool_blocks": engine.allocator.num_blocks,
+            "admitted_tokens": st.prompt_tokens,  # prompts, plus outputs recomputed after a preemption
+            "evicted_blocks": engine.radix.num_evicted if engine.radix is not None else 0,
+            "per_request": per_request(records, t0),
         }
 
-    for name in a.engines.split(","):
+    def load(name):
         if name == "hf":
-            target = HFRunner(str(path), device, dtype)
-            target.generate_batch([[1000 + i for i in range(64)]] * 2, [8, 8])  # warm-up
-        elif name in ("loopserve", "loopserve-noprefix"):
-            target = load_model(str(path), dtype, device)
-        else:
-            raise SystemExit(f"unknown engine {name!r}")
-        for c in _ints(a.concurrency):
-            _free(device)
-            try:
-                if name == "hf":
-                    stats = run_hf_once(target, c)
-                else:
-                    stats = run_engine_once(target, c, prefix_cache=(name == "loopserve"))
-            except RuntimeError as e:  # recorded, not hidden: a static batch can outgrow the device
-                msg = str(e)
-                if "out of memory" in msg.lower():
-                    kind = "out of memory"
-                elif "ImpactingInteractivity" in msg:  # macOS aborts GPU work that runs too long in one go
-                    kind = "aborted by the macOS GPU watchdog"
-                else:
-                    raise
-                doc["runs"].append({"engine": name, "concurrency": c, "error": f"{kind}: {msg[:200]}"})
+            runner = HFRunner(str(path), device, dtype)
+            doc["meta"]["generation"]["hf"] = runner.generation_settings()
+            doc["meta"]["generation"]["hf_checkpoint_defaults_dropped"] = runner.checkpoint_generation_config
+            runner.generate_batch([[1000 + i for i in range(64)]] * 2, [8, 8])  # warm-up
+            return runner
+        if name in ("loopserve", "loopserve-noprefix"):
+            return load_model(str(path), dtype, device)
+        raise SystemExit(f"unknown engine {name!r}")
+
+    def run_once(name, target, c, job_list):
+        if name == "hf":
+            return run_hf_once(target, c, job_list)
+        return run_engine_once(target, c, prefix_cache=(name == "loopserve"), job_list=job_list)
+
+    concurrency = _ints(a.concurrency)
+    for rep in range(a.repeats):  # repeats interleave engines, so drift over the session hits all of them
+        for name in a.engines.split(","):
+            target = load(name)
+            if a.warmup_jobs:  # a throwaway configuration before the first measured one
+                _free(device)
+                t0 = time.perf_counter()
+                run_once(name, target, max(concurrency), jobs(a.warmup_jobs))
+                print(
+                    f"{name:>20} warm-up: {a.warmup_jobs} jobs at c={max(concurrency)} in {time.perf_counter() - t0:.1f} s", flush=True
+                )
+            for c in concurrency:
+                _free(device)
+                try:
+                    stats = run_once(name, target, c, jobs())
+                except RuntimeError as e:  # recorded, not hidden: a static batch can outgrow the device
+                    msg = str(e)
+                    if "out of memory" in msg.lower():
+                        kind = "out of memory"
+                    elif "ImpactingInteractivity" in msg:  # macOS aborts GPU work that runs too long in one go
+                        kind = "aborted by the macOS GPU watchdog"
+                    else:
+                        raise
+                    doc["runs"].append({"engine": name, "concurrency": c, "repeat": rep, "error": f"{kind}: {msg[:200]}"})
+                    save()
+                    print(f"{name:>20} c={c:<3} {kind}", flush=True)
+                    if device.type == "mps":
+                        break  # this engine's larger batches would run even longer steps; go to the next engine
+                    continue
+                row = {"engine": name, "concurrency": c, "repeat": rep, **stats}
+                doc["runs"].append(row)
                 save()
-                print(f"{name:>20} c={c:<3} {kind}", flush=True)
-                if device.type == "mps":
-                    break  # this engine's larger batches would run even longer steps; go to the next engine
-                continue
-            row = {"engine": name, "concurrency": c, **stats}
-            doc["runs"].append(row)
-            save()
-            print(
-                f"{name:>20} c={c:<3} {row['output_tok_s']:8.1f} out tok/s  {row['req_s']:6.2f} req/s  "
-                f"TTFT p50 {row['ttft_p50_ms']:8.1f} ms  p95 {row['ttft_p95_ms']:8.1f} ms  TPOT {row['tpot_mean_ms']:6.1f} ms",
-                flush=True,
-            )
-        del target
-        _free(device)
+                extra = f"  preempt {row['preemptions']}  evicted {row['evicted_blocks']}" if "preemptions" in row else ""
+                print(
+                    f"{name:>20} c={c:<3} r{rep} {row['output_tok_s']:8.1f} out tok/s  {row['req_s']:6.2f} req/s  "
+                    f"TTFT p50 {row['ttft_p50_ms']:8.1f} ms  p95 {row['ttft_p95_ms']:8.1f} ms  "
+                    f"TPOT {row['tpot_mean_ms']:6.1f} ms{extra}",
+                    flush=True,
+                )
+            del target
+            _free(device)
     return 0
 
 
@@ -285,24 +349,55 @@ def _hw_label(hw: dict) -> str:
     return hw.get("gpu", hw["device"])
 
 
+def _spread(xs: list[float], fmt: str) -> str:
+    """One value, or the mean with the min-max range when a configuration ran more than once."""
+    if len(xs) == 1:
+        return format(xs[0], fmt)
+    return f"{format(sum(xs) / len(xs), fmt)} ({format(min(xs), fmt)}-{format(max(xs), fmt)})"
+
+
+def group_runs(runs: list[dict]) -> dict[tuple, list[dict]]:
+    """Runs grouped by (engine, KV pool size, concurrency), in first-seen order; errors are kept apart."""
+    groups: dict[tuple, list[dict]] = {}
+    for r in runs:
+        key = (r["engine"], r.get("kv_gb"), r["concurrency"], "error" in r)
+        groups.setdefault(key, []).append(r)
+    return groups
+
+
 def report_markdown(doc: dict) -> str:
     m = doc["meta"]
     hw = m["hardware"]
-    lines = [
-        f"**{m['workload']}** on {_hw_label(hw)}, {m['model']} {m['dtype']}",
+    groups = group_runs(doc["runs"])
+    kv_sizes = {k[1] for k in groups if k[1] is not None}
+    show_kv = len(kv_sizes) > 1
+    repeated = any(len(rs) > 1 for rs in groups.values())
+    lines = [f"**{m['workload']}** on {_hw_label(hw)}, {m['model']} {m['dtype']}"]
+    if repeated:
+        lines.append("\nRepeated configurations show the mean and, in brackets, the min-max over runs.")
+    kv_col = " KV GiB |" if show_kv else ""
+    lines += [
         "",
-        "| engine | conc. | out tok/s | req/s | TTFT p50 ms | TTFT p95 ms | TPOT mean ms | prompt tokens computed | peak mem GiB |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        f"| engine |{kv_col} conc. | runs | out tok/s | req/s | TTFT p50 ms | TTFT p95 ms | TPOT mean ms | prompt tokens computed "
+        "| preempt. | peak mem GiB |",
+        "|---|" + ("---:|" if show_kv else "") + "---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
-    for r in doc["runs"]:
-        if "error" in r:
-            lines.append(f"| {r['engine']} | {r['concurrency']} | {r['error'].split(':')[0]} | | | | | | |")
+    for (engine, kv, c, err), rs in groups.items():
+        kv_cell = f" {kv if kv is not None else ''} |" if show_kv else ""
+        if err:
+            lines.append(f"| {engine} |{kv_cell} {c} | {len(rs)} | {rs[0]['error'].split(':')[0]} | | | | | | | |")
             continue
-        computed = r.get("computed_prompt_tokens", r["prompt_tokens"])
+
+        def col(k, fmt, rs=rs):
+            return _spread([r[k] for r in rs], fmt)
+
+        computed = sorted({r.get("computed_prompt_tokens", r["prompt_tokens"]) for r in rs})
+        comp = f"{computed[0]:,}" if len(computed) == 1 else f"{computed[0]:,}-{computed[-1]:,}"
+        pre = col("preemptions", ".0f") if "preemptions" in rs[0] else ""
         lines.append(
-            f"| {r['engine']} | {r['concurrency']} | {r['output_tok_s']:.1f} | {r['req_s']:.2f} | {r['ttft_p50_ms']:.0f} | "
-            f"{r['ttft_p95_ms']:.0f} | {r['tpot_mean_ms']:.1f} | {computed:,} / {r['prompt_tokens']:,} | "
-            f"{r['peak_mem_bytes'] / 2**30:.2f} |"
+            f"| {engine} |{kv_cell} {c} | {len(rs)} | {col('output_tok_s', '.1f')} | {col('req_s', '.2f')} | "
+            f"{col('ttft_p50_ms', '.0f')} | {col('ttft_p95_ms', '.0f')} | {col('tpot_mean_ms', '.1f')} | "
+            f"{comp} / {rs[0]['prompt_tokens']:,} | {pre} | {max(r['peak_mem_bytes'] for r in rs) / 2**30:.2f} |"
         )
     return "\n".join(lines)
 
@@ -369,6 +464,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--seed", type=int, default=0)
     r.add_argument("--out", required=True)
     r.add_argument("--append", action="store_true", help="keep runs already in --out")
+    r.add_argument("--repeats", type=int, default=1, help="run every engine and concurrency this many times")
+    r.add_argument("--warmup-jobs", type=int, default=0, help="before measuring an engine, run this many jobs and discard them")
     r.set_defaults(fn=cmd_bench_run)
 
     ga = b.add_parser("gather", help="paged-gather vs contiguous decode attention, one layer")

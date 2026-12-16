@@ -36,6 +36,7 @@ class RadixCache:
         self.root = _Node((), -1, None)
         self._clock = itertools.count(1)
         self.num_nodes = 0
+        self.num_evicted = 0  # blocks returned to the free list by eviction
 
     def _keys(self, tokens: list[int], n_blocks: int):
         bs = self.block_size
@@ -92,6 +93,7 @@ class RadixCache:
             self.num_nodes -= 1
             if self.allocator.decref(nd.block):
                 freed += 1
+                self.num_evicted += 1
             if self.evictable(parent):
                 heapq.heappush(heap, (parent.last_used, id(parent), parent))
         return freed
