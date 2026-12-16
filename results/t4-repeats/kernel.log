@@ -1,0 +1,165 @@
+/kaggle/src/script.py:9: DeprecationWarning: Python 3.14 will, by default, filter extracted tar archives and reject files or modify their metadata. Use the filter argument to control this behavior.
+  tarfile.open(fileobj=io.BytesIO(base64.b64decode(SRC)), mode="r:gz").extractall(src)
+Wed Dec 16 00:59:22 2026       
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 580.178.04             Driver Version: 580.178.04     CUDA Version: 13.0     |
++-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  Tesla T4                       Off |   00000000:00:04.0 Off |                    0 |
+| N/A   40C    P8             10W /   70W |       0MiB /  15360MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+|   1  Tesla T4                       Off |   00000000:00:05.0 Off |                    0 |
+| N/A   36C    P8             10W /   70W |       0MiB /  15360MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+|        ID   ID                                                               Usage      |
+|=========================================================================================|
+|  No running processes found                                                             |
++-----------------------------------------------------------------------------------------+
+torch 2.11.0+cu130 transformers 5.20.2
+
+$ loopserve bench run --workload agent --device cuda --dtype float16 --trajectories 32 --steps 8 --concurrency 1,8,32 --kv-gb 4 --repeats 3 --warmup-jobs 8 --out results/agent.json
+
+Fetching 7 files:   0%|          | 0/7 [00:00<?, ?it/s]Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+
+Fetching 7 files:  14%|█▍        | 1/7 [00:00<00:01,  5.52it/s]
+Fetching 7 files: 100%|██████████| 7/7 [00:06<00:00,  1.01s/it]
+Fetching 7 files: 100%|██████████| 7/7 [00:06<00:00,  1.03it/s]
+           loopserve warm-up: 8 jobs at c=32 in 18.5 s
+           loopserve c=1   r0     41.7 out tok/s    0.65 req/s  TTFT p50     25.8 ms  p95     28.0 ms  TPOT   23.9 ms  preempt 0  evicted 0
+           loopserve c=8   r0    270.6 out tok/s    4.24 req/s  TTFT p50     25.8 ms  p95     32.0 ms  TPOT   28.0 ms  preempt 0  evicted 0
+           loopserve c=32  r0    762.2 out tok/s   11.95 req/s  TTFT p50     27.1 ms  p95    442.3 ms  TPOT   36.6 ms  preempt 0  evicted 0
+  loopserve-noprefix warm-up: 8 jobs at c=32 in 23.9 s
+  loopserve-noprefix c=1   r0     38.9 out tok/s    0.61 req/s  TTFT p50    137.3 ms  p95    221.9 ms  TPOT   23.9 ms  preempt 0  evicted 0
+  loopserve-noprefix c=8   r0    182.8 out tok/s    2.87 req/s  TTFT p50    153.1 ms  p95    265.7 ms  TPOT   39.9 ms  preempt 0  evicted 0
+  loopserve-noprefix c=32  r0    308.9 out tok/s    4.84 req/s  TTFT p50    192.8 ms  p95   1537.2 ms  TPOT   92.7 ms  preempt 0  evicted 0
+
+Loading weights:   0%|          | 0/290 [00:00<?, ?it/s]
+Loading weights:   0%|          | 1/290 [00:00<01:27,  3.31it/s]
+Loading weights:  84%|████████▍ | 243/290 [00:00<00:00, 763.22it/s]
+Loading weights: 100%|██████████| 290/290 [00:00<00:00, 647.43it/s]
+                  hf warm-up: 8 jobs at c=32 in 34.2 s
+                  hf c=1   r0     28.0 out tok/s    0.44 req/s  TTFT p50    421.0 ms  p95    807.3 ms  TPOT   29.1 ms
+                  hf c=8   r0    120.2 out tok/s    1.89 req/s  TTFT p50   1332.0 ms  p95   2071.0 ms  TPOT   32.9 ms
+                  hf c=32  r0    133.4 out tok/s    2.09 req/s  TTFT p50   5506.8 ms  p95   8656.8 ms  TPOT  104.7 ms
+           loopserve warm-up: 8 jobs at c=32 in 17.0 s
+           loopserve c=1   r1     41.1 out tok/s    0.64 req/s  TTFT p50     25.8 ms  p95     27.9 ms  TPOT   24.3 ms  preempt 0  evicted 0
+           loopserve c=8   r1    267.2 out tok/s    4.19 req/s  TTFT p50     26.1 ms  p95     32.9 ms  TPOT   28.3 ms  preempt 0  evicted 0
+           loopserve c=32  r1    764.5 out tok/s   11.99 req/s  TTFT p50     26.9 ms  p95    443.4 ms  TPOT   36.5 ms  preempt 0  evicted 0
+  loopserve-noprefix warm-up: 8 jobs at c=32 in 24.1 s
+  loopserve-noprefix c=1   r1     38.4 out tok/s    0.60 req/s  TTFT p50    136.5 ms  p95    223.5 ms  TPOT   24.2 ms  preempt 0  evicted 0
+  loopserve-noprefix c=8   r1    181.6 out tok/s    2.85 req/s  TTFT p50    153.3 ms  p95    264.9 ms  TPOT   40.2 ms  preempt 0  evicted 0
+  loopserve-noprefix c=32  r1    307.5 out tok/s    4.82 req/s  TTFT p50    193.2 ms  p95   1538.2 ms  TPOT   93.1 ms  preempt 0  evicted 0
+
+Loading weights:   0%|          | 0/290 [00:00<?, ?it/s]
+Loading weights:   0%|          | 1/290 [00:00<01:18,  3.66it/s]
+Loading weights:  80%|████████  | 232/290 [00:00<00:00, 768.17it/s]
+Loading weights: 100%|██████████| 290/290 [00:00<00:00, 665.45it/s]
+                  hf warm-up: 8 jobs at c=32 in 33.8 s
+                  hf c=1   r1     28.3 out tok/s    0.44 req/s  TTFT p50    419.0 ms  p95    804.6 ms  TPOT   28.8 ms
+                  hf c=8   r1    120.3 out tok/s    1.89 req/s  TTFT p50   1331.0 ms  p95   2056.5 ms  TPOT   32.9 ms
+                  hf c=32  r1    133.7 out tok/s    2.10 req/s  TTFT p50   5485.7 ms  p95   8616.8 ms  TPOT  104.5 ms
+           loopserve warm-up: 8 jobs at c=32 in 16.7 s
+           loopserve c=1   r2     41.1 out tok/s    0.64 req/s  TTFT p50     25.8 ms  p95     27.4 ms  TPOT   24.3 ms  preempt 0  evicted 0
+           loopserve c=8   r2    266.2 out tok/s    4.17 req/s  TTFT p50     26.0 ms  p95     30.7 ms  TPOT   28.4 ms  preempt 0  evicted 0
+           loopserve c=32  r2    766.7 out tok/s   12.02 req/s  TTFT p50     26.9 ms  p95    445.1 ms  TPOT   36.5 ms  preempt 0  evicted 0
+  loopserve-noprefix warm-up: 8 jobs at c=32 in 24.1 s
+  loopserve-noprefix c=1   r2     38.1 out tok/s    0.60 req/s  TTFT p50    137.8 ms  p95    223.1 ms  TPOT   24.5 ms  preempt 0  evicted 0
+  loopserve-noprefix c=8   r2    181.0 out tok/s    2.84 req/s  TTFT p50    152.7 ms  p95    266.3 ms  TPOT   40.4 ms  preempt 0  evicted 0
+  loopserve-noprefix c=32  r2    308.2 out tok/s    4.83 req/s  TTFT p50    193.0 ms  p95   1533.8 ms  TPOT   93.0 ms  preempt 0  evicted 0
+
+Loading weights:   0%|          | 0/290 [00:00<?, ?it/s]
+Loading weights:   0%|          | 1/290 [00:00<01:26,  3.34it/s]
+Loading weights:  88%|████████▊ | 255/290 [00:00<00:00, 819.74it/s]
+Loading weights: 100%|██████████| 290/290 [00:00<00:00, 663.92it/s]
+                  hf warm-up: 8 jobs at c=32 in 33.8 s
+                  hf c=1   r2     28.1 out tok/s    0.44 req/s  TTFT p50    420.0 ms  p95    806.4 ms  TPOT   28.9 ms
+                  hf c=8   r2    120.9 out tok/s    1.90 req/s  TTFT p50   1330.4 ms  p95   2044.7 ms  TPOT   32.6 ms
+                  hf c=32  r2    133.7 out tok/s    2.10 req/s  TTFT p50   5475.6 ms  p95   8666.9 ms  TPOT  104.5 ms
+[exit 0 after 5925 s]
+
+$ loopserve bench run --workload sharegpt --device cuda --dtype float16 --requests 128 --concurrency 1,32 --kv-gb 4 --repeats 3 --warmup-jobs 16 --out results/sharegpt.json
+           loopserve warm-up: 16 jobs at c=32 in 14.0 s
+           loopserve c=1   r0     42.6 out tok/s    0.27 req/s  TTFT p50     25.7 ms  p95     67.6 ms  TPOT   23.4 ms  preempt 0  evicted 0
+           loopserve c=32  r0    659.2 out tok/s    4.17 req/s  TTFT p50     27.8 ms  p95   1233.2 ms  TPOT   31.9 ms  preempt 0  evicted 0
+  loopserve-noprefix warm-up: 16 jobs at c=32 in 13.7 s
+  loopserve-noprefix c=1   r0     42.3 out tok/s    0.27 req/s  TTFT p50     25.6 ms  p95     67.9 ms  TPOT   23.6 ms  preempt 0  evicted 0
+  loopserve-noprefix c=32  r0    659.6 out tok/s    4.18 req/s  TTFT p50     28.8 ms  p95   1228.3 ms  TPOT   32.0 ms  preempt 0  evicted 0
+
+Loading weights:   0%|          | 0/290 [00:00<?, ?it/s]
+Loading weights:   0%|          | 1/290 [00:00<01:18,  3.70it/s]
+Loading weights:  76%|███████▌  | 219/290 [00:00<00:00, 742.82it/s]
+Loading weights: 100%|██████████| 290/290 [00:00<00:00, 649.12it/s]
+                  hf warm-up: 16 jobs at c=32 in 28.1 s
+                  hf c=1   r0     34.4 out tok/s    0.22 req/s  TTFT p50     35.2 ms  p95    186.7 ms  TPOT   28.8 ms
+                  hf c=32  r0    101.6 out tok/s    0.64 req/s  TTFT p50   3350.1 ms  p95   4623.0 ms  TPOT   83.2 ms
+           loopserve warm-up: 16 jobs at c=32 in 13.8 s
+           loopserve c=1   r1     41.5 out tok/s    0.26 req/s  TTFT p50     26.2 ms  p95     67.2 ms  TPOT   24.0 ms  preempt 0  evicted 0
+           loopserve c=32  r1    642.0 out tok/s    4.06 req/s  TTFT p50     27.7 ms  p95   1226.3 ms  TPOT   32.9 ms  preempt 0  evicted 0
+  loopserve-noprefix warm-up: 16 jobs at c=32 in 14.1 s
+  loopserve-noprefix c=1   r1     41.4 out tok/s    0.26 req/s  TTFT p50     25.9 ms  p95     68.2 ms  TPOT   24.0 ms  preempt 0  evicted 0
+  loopserve-noprefix c=32  r1    645.4 out tok/s    4.09 req/s  TTFT p50     28.9 ms  p95   1231.7 ms  TPOT   32.8 ms  preempt 0  evicted 0
+
+Loading weights:   0%|          | 0/290 [00:00<?, ?it/s]
+Loading weights:   0%|          | 1/290 [00:00<01:56,  2.49it/s]
+Loading weights: 100%|██████████| 290/290 [00:00<00:00, 628.25it/s]
+                  hf warm-up: 16 jobs at c=32 in 27.9 s
+                  hf c=1   r1     34.2 out tok/s    0.22 req/s  TTFT p50     35.4 ms  p95    187.0 ms  TPOT   29.1 ms
+                  hf c=32  r1    101.7 out tok/s    0.64 req/s  TTFT p50   3351.6 ms  p95   4621.2 ms  TPOT   83.2 ms
+           loopserve warm-up: 16 jobs at c=32 in 13.9 s
+           loopserve c=1   r2     41.6 out tok/s    0.26 req/s  TTFT p50     25.9 ms  p95     68.2 ms  TPOT   24.0 ms  preempt 0  evicted 0
+           loopserve c=32  r2    650.8 out tok/s    4.12 req/s  TTFT p50     29.3 ms  p95   1231.3 ms  TPOT   32.6 ms  preempt 0  evicted 0
+  loopserve-noprefix warm-up: 16 jobs at c=32 in 13.9 s
+  loopserve-noprefix c=1   r2     41.4 out tok/s    0.26 req/s  TTFT p50     25.9 ms  p95     68.3 ms  TPOT   24.0 ms  preempt 0  evicted 0
+  loopserve-noprefix c=32  r2    656.6 out tok/s    4.16 req/s  TTFT p50     27.8 ms  p95   1222.6 ms  TPOT   32.3 ms  preempt 0  evicted 0
+
+Loading weights:   0%|          | 0/290 [00:00<?, ?it/s]
+Loading weights:   0%|          | 1/290 [00:00<02:00,  2.39it/s]
+Loading weights: 100%|██████████| 290/290 [00:00<00:00, 592.76it/s]
+                  hf warm-up: 16 jobs at c=32 in 27.8 s
+                  hf c=1   r2     34.2 out tok/s    0.22 req/s  TTFT p50     35.0 ms  p95    186.5 ms  TPOT   29.0 ms
+                  hf c=32  r2    101.6 out tok/s    0.64 req/s  TTFT p50   3376.4 ms  p95   4616.3 ms  TPOT   83.3 ms
+[exit 0 after 5651 s]
+
+$ loopserve bench run --workload agent --device cuda --dtype float16 --trajectories 32 --steps 8 --engines loopserve --concurrency 8,32 --kv-gb 0.25 --warmup-jobs 8 --out results/kv.json
+           loopserve warm-up: 8 jobs at c=32 in 17.1 s
+           loopserve c=8   r0    274.1 out tok/s    4.30 req/s  TTFT p50     26.1 ms  p95     31.4 ms  TPOT   27.6 ms  preempt 0  evicted 2078
+           loopserve c=32  r0    418.0 out tok/s    6.55 req/s  TTFT p50   1015.2 ms  p95   4500.5 ms  TPOT   43.1 ms  preempt 0  evicted 12110
+[exit 0 after 124 s]
+
+$ loopserve bench run --workload agent --device cuda --dtype float16 --trajectories 32 --steps 8 --engines loopserve --concurrency 8,32 --kv-gb 0.5 --warmup-jobs 8 --out results/kv.json --append
+           loopserve warm-up: 8 jobs at c=32 in 17.0 s
+           loopserve c=8   r0    269.5 out tok/s    4.23 req/s  TTFT p50     26.3 ms  p95     30.9 ms  TPOT   28.0 ms  preempt 0  evicted 713
+           loopserve c=32  r0    667.0 out tok/s   10.46 req/s  TTFT p50     28.4 ms  p95    555.7 ms  TPOT   41.5 ms  preempt 0  evicted 2911
+[exit 0 after 110 s]
+
+$ loopserve bench run --workload agent --device cuda --dtype float16 --trajectories 32 --steps 8 --engines loopserve --concurrency 8,32 --kv-gb 1 --warmup-jobs 8 --out results/kv.json --append
+           loopserve warm-up: 8 jobs at c=32 in 17.4 s
+           loopserve c=8   r0    269.7 out tok/s    4.23 req/s  TTFT p50     26.1 ms  p95     32.2 ms  TPOT   28.0 ms  preempt 0  evicted 0
+           loopserve c=32  r0    772.4 out tok/s   12.11 req/s  TTFT p50     26.8 ms  p95    438.7 ms  TPOT   36.2 ms  preempt 0  evicted 0
+[exit 0 after 107 s]
+
+$ loopserve bench run --workload agent --device cuda --dtype float16 --trajectories 32 --steps 8 --engines loopserve --concurrency 8,32 --kv-gb 4 --warmup-jobs 8 --out results/kv.json --append
+           loopserve warm-up: 8 jobs at c=32 in 17.0 s
+           loopserve c=8   r0    271.3 out tok/s    4.25 req/s  TTFT p50     25.9 ms  p95     32.0 ms  TPOT   27.9 ms  preempt 0  evicted 0
+           loopserve c=32  r0    760.5 out tok/s   11.93 req/s  TTFT p50     27.1 ms  p95    439.0 ms  TPOT   36.6 ms  preempt 0  evicted 0
+[exit 0 after 107 s]
+
+$ timeout 1800 bash loopserve-src/kaggle/vllm.sh
+Error: Command '['/tmp/vllm-env/bin/python3', '-m', 'ensurepip', '--upgrade', '--default-pip']' returned non-zero exit status 1.
+could not create a virtualenv
+[exit 1 after 0 s]
+/usr/local/lib/python3.13/dist-packages/mistune.py:435: SyntaxWarning: invalid escape sequence '\|'
+  cells[i][c] = re.sub('\\\\\|', '|', cell)
+/usr/local/lib/python3.13/dist-packages/nbconvert/filters/filter_links.py:36: SyntaxWarning: invalid escape sequence '\_'
+  text = re.sub(r'_', '\_', text) # Escape underscores in display text
+[NbConvertApp] Converting notebook __script__.ipynb to html
+[NbConvertApp] Writing 328906 bytes to __results__.html
