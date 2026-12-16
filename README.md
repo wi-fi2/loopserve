@@ -28,26 +28,119 @@ flowchart LR
 
 ## Results
 
-Qwen2.5-0.5B-Instruct in float16. The main numbers come from one Tesla T4 on Kaggle (torch 2.11,
-transformers 5.20.2, one of the two GPUs), run with [kaggle/plan.txt](kaggle/plan.txt) at commit
-`4d56f8f` (recorded as `263f69e` in the result files; the history was rewritten afterwards to fix
-the author name, see [results/COMMITS.md](results/COMMITS.md)). Clients are closed-loop: each of *c*
-clients sends its next request the moment the previous one returns, with no tool latency. Output
-lengths are fixed by the trace (EOS ignored), so every engine does the same work. Raw results:
-[results/t4/](results/t4/). Numbers here are truncated to the precision shown, never rounded up.
+Qwen2.5-0.5B-Instruct in float16 on one Tesla T4 on Kaggle (torch 2.11, transformers 5.20.2, one
+of the two GPUs). Clients are closed-loop: each of *c* clients sends its next request the moment the
+previous one returns, with no tool latency. Output lengths are fixed by the trace (EOS ignored, and
+every engine checks it produced exactly those lengths), so every engine does the same work. Numbers
+are truncated to the precision shown, never rounded up.
 
 The claim this repo can defend is the **ablation**: the same engine with the prefix cache on and
 off, on the same traces. Hugging Face `generate` with static batching is included as a "no serving
 engine" reference point, not as a competitor: it loses for reasons paging has nothing to do with
 (Python overhead per step, padding, no continuous batching).
 
+The workloads:
+
+- **Agent traces**: 32 trajectories x 8 steps; a 1,024-token system prompt shared by all, a
+  64-128-token task, then 32-96 output tokens and a 64-256-token tool result per step; 256 requests,
+  486,649 prompt tokens.
+- **ShareGPT-style**: 128 independent requests; prompt and output lengths log-normal, medians 256
+  and 128 tokens, clipped to 16-2,048 and 8-512; nothing shared.
+
+There were two Kaggle sessions:
+
+| | session 1: concurrency sweep | session 2: repeats |
+|---|---|---|
+| plan | [kaggle/plan.txt](kaggle/plan.txt) | [kaggle/plan-repeats.txt](kaggle/plan-repeats.txt) |
+| commit | `4d56f8f` (recorded as `263f69e`, see [results/COMMITS.md](results/COMMITS.md)) | `1ba82c0` |
+| configurations | 1, 2, 4, 8, 16, 32 clients, once each | agent 1, 8, 32 and ShareGPT-style 1, 32 clients, 3 times each, engines interleaved; agent traces at four KV pool sizes, once each |
+| warm-up | 2 short requests per configuration | the same, plus a throwaway configuration (8 agent jobs or 16 requests at the highest concurrency) before each engine's measurements |
+| saved | summaries | summaries, per-request timings, checkpoint revision `7ae5576`, effective generation settings |
+| raw results | [results/t4/](results/t4/) | [results/t4-repeats/](results/t4-repeats/) |
+
+### Session 2: repeated runs
+
+Mean over three runs, with the min-max in brackets (`loopserve bench report results/t4-repeats/agent.json`):
+
+**Agent traces**
+
+| engine | clients | out tok/s | req/s | TTFT p50 ms | TTFT p95 ms | TPOT mean ms | prompt tokens computed |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| loopserve | 1 | 41.3 (41.1-41.6) | 0.64 (0.64-0.65) | 25 (25-25) | 27 (27-27) | 24.1 (23.9-24.3) | 40,825 / 486,649 |
+| loopserve | 8 | 268.0 (266.2-270.5) | 4.20 (4.17-4.24) | 25 (25-26) | 31 (30-32) | 28.2 (27.9-28.3) | 42,873 / 486,649 |
+| loopserve | 32 | 764.4 (762.1-766.7) | 11.98 (11.95-12.02) | 26 (26-27) | 443 (442-445) | 36.5 (36.4-36.6) | 42,873 / 486,649 |
+| cache off | 1 | 38.4 (38.0-38.9) | 0.60 (0.59-0.61) | 137 (136-137) | 222 (221-223) | 24.2 (23.9-24.4) | 486,649 / 486,649 |
+| cache off | 8 | 181.7 (180.9-182.8) | 2.85 (2.83-2.86) | 153 (152-153) | 265 (264-266) | 40.1 (39.9-40.3) | 486,649 / 486,649 |
+| cache off | 32 | 308.1 (307.4-308.9) | 4.83 (4.82-4.84) | 193 (192-193) | 1,536 (1,533-1,538) | 92.9 (92.7-93.1) | 486,649 / 486,649 |
+| HF static | 1 | 28.1 (28.0-28.2) | 0.44 (0.43-0.44) | 419 (418-421) | 806 (804-807) | 28.9 (28.7-29.0) | 486,649 / 486,649 |
+| HF static | 8 | 120.4 (120.2-120.9) | 1.88 (1.88-1.89) | 1,331 (1,330-1,332) | 2,057 (2,044-2,070) | 32.7 (32.6-32.8) | 486,649 / 486,649 |
+| HF static | 32 | 133.6 (133.4-133.7) | 2.09 (2.09-2.09) | 5,489 (5,475-5,506) | 8,646 (8,616-8,666) | 104.5 (104.4-104.7) | 486,649 / 486,649 |
+
+- **Ablation:** the prefix cache made the same engine 2.48x faster at 32 clients (2.46-2.49x
+  taking the worst and best pairing of runs), 1.47x (1.45-1.49x) at 8 and 1.07x (1.05-1.09x) at 1.
+  It served 91.1-91.6% of prompt tokens, and prefill time over the whole trace fell from 35.3-36.4 s
+  to 5.4-6.6 s. The gain grows with concurrency because prefill, which the cache removes, is what
+  stalls the decode batch: cache-off TPOT rose from 24.2 to 92.9 ms between 1 and 32 clients,
+  loopserve's from 24.1 to 36.5 ms.
+- Against the HF reference: 5.72x (5.69-5.74x) at 32 clients, 1.46x (1.45-1.48x) at one.
+
+**ShareGPT-style**
+
+| engine | clients | out tok/s | req/s | TTFT p50 ms | TTFT p95 ms | TPOT mean ms |
+|---|---:|---:|---:|---:|---:|---:|
+| loopserve | 1 | 41.8 (41.4-42.5) | 0.26 (0.26-0.26) | 25 (25-26) | 67 (67-68) | 23.8 (23.4-24.0) |
+| loopserve | 32 | 650.6 (642.0-659.1) | 4.11 (4.06-4.17) | 28 (27-29) | 1,230 (1,226-1,233) | 32.4 (31.8-32.8) |
+| cache off | 1 | 41.7 (41.3-42.2) | 0.26 (0.26-0.26) | 25 (25-25) | 68 (67-68) | 23.8 (23.5-24.0) |
+| cache off | 32 | 653.8 (645.4-659.6) | 4.14 (4.08-4.17) | 28 (27-28) | 1,227 (1,222-1,231) | 32.3 (31.9-32.7) |
+| HF static | 1 | 34.2 (34.1-34.4) | 0.21 (0.21-0.21) | 35 (35-35) | 186 (186-186) | 28.9 (28.7-29.0) |
+| HF static | 32 | 101.6 (101.6-101.7) | 0.64 (0.64-0.64) | 3,359 (3,350-3,376) | 4,620 (4,616-4,623) | 83.2 (83.1-83.2) |
+
+- With nothing to share, the cache-on engine was 0.16-0.69% faster than cache-off at one client
+  (run by run) and 0.06-0.89% slower at 32 clients; the min-max ranges of the two overlap at both
+  concurrencies. The cost of the cache on this traffic is below 1% in this data, but its sign is
+  not settled.
+- Continuous batching against the HF reference: 6.40x at 32 clients. (Session 1's best against
+  best, below, is 5.80x.)
+
+**KV pool size.** Agent traces with the prefix cache on, the pool shrunk from 4 GiB to 0.25 GiB
+(one run each; `python scripts/readme_tables.py --kv results/t4-repeats/kv.json`):
+
+| KV pool | blocks | clients | out tok/s | req/s | TTFT p50 / p95 ms | prompt tokens from cache | preemptions | blocks evicted |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0.25 GiB | 1,365 | 8 | 274.1 | 4.29 | 26 / 31 | 91.1% | 0 | 2,078 |
+| 0.25 GiB | 1,365 | 32 | 417.9 | 6.55 | 1,015 / 4,500 | 58.2% | 0 | 12,110 |
+| 0.5 GiB | 2,730 | 8 | 269.5 | 4.22 | 26 / 30 | 91.1% | 0 | 713 |
+| 0.5 GiB | 2,730 | 32 | 667.0 | 10.45 | 28 / 555 | 83.9% | 0 | 2,911 |
+| 1 GiB | 5,461 | 8 | 269.6 | 4.22 | 26 / 32 | 91.1% | 0 | 0 |
+| 1 GiB | 5,461 | 32 | 772.4 | 12.11 | 26 / 438 | 91.1% | 0 | 0 |
+| 4 GiB | 21,845 | 8 | 271.2 | 4.25 | 25 / 31 | 91.1% | 0 | 0 |
+| 4 GiB | 21,845 | 32 | 760.5 | 11.92 | 27 / 438 | 91.1% | 0 | 0 |
+
+- At 8 clients even 0.25 GiB was enough: the tree evicted 2,078 blocks of finished trajectories but
+  the hit share did not move. At 32 clients, throughput at 0.5 GiB was 12.2% below the 4 GiB run
+  (83.9% of prompt tokens from cache), and at 0.25 GiB 45.0% below (58.2%, with 12,110 blocks
+  evicted and TTFT p50 at 1,015 ms). Even then it beat the cache-off engine with the full 4 GiB pool
+  (308.1 tok/s). The 1 GiB run was 1.5% faster than the 4 GiB one; these are single runs.
+- There were no preemptions at any size. Admission only starts a prompt when its blocks and one
+  growth block per running sequence are free, so a small pool shows up as fewer sequences running
+  at once (mean decode batch 18.6 instead of 27.4 at 0.25 GiB and 32 clients) and as queueing in
+  TTFT, not as recomputation.
+
+**Across sessions.** Within session 2 the three runs of a configuration were within 2.64% of each
+other (max-min over mean, worst cell). Between the sessions the same configurations differed by
+more: from 4.01% slower (loopserve, agent, 8 clients) to 15.45% faster (HF, agent, 32 clients) in
+session 2, with the cache-off engine 10.44% and HF 11.25-15.45% faster on agent traces at 8 and 32
+clients. Kaggle does not say which host a session gets, and the cause was not found. So the
+repeats bound run-to-run noise within a session, not between sessions, and ratios between engines
+measured in the same session are firmer than absolute throughput.
+
+### Session 1: concurrency sweep
+
+One run per configuration, at 1-32 clients.
+
 ![Throughput and TTFT against concurrency on a T4](docs/t4.png)
 
-**Agent traces** (32 trajectories x 8 steps; 1,024-token system prompt shared by all, 64-128-token
-task, 32-96 output tokens and a 64-256-token tool result per step; 256 requests, 486,649 prompt
-tokens):
-
-One run per cell:
+**Agent traces**
 
 | clients | loopserve tok/s | cache off tok/s | HF tok/s | loopserve req/s | cache off req/s | HF req/s | loopserve TTFT p50 / p95 ms | cache off TTFT p50 / p95 ms | HF TTFT p50 / p95 ms |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -69,10 +162,7 @@ One run per cell:
   8 to 32), and its TTFT grows with the batch because every request waits for the whole padded
   batch to prefill.
 
-**ShareGPT-style** (128 independent requests; prompt and output lengths log-normal, medians 256
-and 128 tokens, clipped to 16-2,048 and 8-512; nothing shared):
-
-One run per cell:
+**ShareGPT-style**
 
 | clients | loopserve tok/s | cache off tok/s | HF tok/s | loopserve req/s | cache off req/s | HF req/s | loopserve TTFT p50 / p95 ms | cache off TTFT p50 / p95 ms | HF TTFT p50 / p95 ms |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -84,8 +174,8 @@ One run per cell:
 | 32 | 659.0 | 654.4 | 89.7 | 4.17 | 4.14 | 0.56 | 28 / 1,360 | 28 / 1,367 | 3,814 / 5,369 |
 
 - With nothing to share, throughput with the cache on ranged from 0.353% lower to 1.087% higher
-  than with it off across the six concurrency levels. These are single runs, so the spread cannot
-  be called noise from this data alone.
+  than with it off across the six concurrency levels. These are single runs; session 2's repeats
+  (above) are the better estimate.
 - Continuous batching is what wins here against the HF reference: 7.34x HF at 32 clients, where
   static batches finish at the pace of their longest output. Best against best (loopserve's 659.0
   tok/s at 32 clients against HF's 113.5 at 16) it is 5.80x.
@@ -197,15 +287,17 @@ loopserve parity --device cpu              # 6 prompts x 32 greedy tokens vs Hug
 loopserve generate "What is a KV cache?"   # downloads Qwen/Qwen2.5-0.5B-Instruct (1 GB)
 
 loopserve bench run --workload agent --engines loopserve,loopserve-noprefix,hf \
-    --concurrency 1,2,4,8 --out results/mine.json
+    --concurrency 1,2,4,8 --repeats 3 --warmup-jobs 8 --out results/mine.json
 loopserve bench gather --batch 1,4,16,64 --ctx 256,1024,4096
 loopserve bench report results/mine.json
+python scripts/readme_tables.py results/mine.json         # side-by-side tables, as in this README
 python scripts/plot_results.py results/t4 docs/t4.png   # needs matplotlib: pip install -e ".[plot]"
 ```
 
 `--device` defaults to CUDA, then MPS, then CPU. The exact commands behind every number below are
-in [results/m1/run.sh](results/m1/run.sh) (Apple M1) and [kaggle/plan.txt](kaggle/plan.txt)
-(Kaggle T4, run through `python kaggle/build.py --user <you>` and `kaggle kernels push`).
+in [results/m1/run.sh](results/m1/run.sh) (Apple M1) and [kaggle/plan.txt](kaggle/plan.txt),
+[kaggle/plan-repeats.txt](kaggle/plan-repeats.txt) and [kaggle/plan-vllm.txt](kaggle/plan-vllm.txt)
+(Kaggle T4, run through `python kaggle/build.py --user <you> --plan <plan>` and `kaggle kernels push`).
 
 ## How it works
 
@@ -299,10 +391,13 @@ not change the cost of a step, and outputs were not saved, so whether that happe
   "no serving engine" reference, and it is slow partly for reasons paging has nothing to do with:
   Python overhead per step, and padding. Two HF measurements are unexplained: at one client its
   TTFT (481 ms) and peak memory (2.05 GiB) were higher than at two clients (335 ms, 1.22 GiB) on
-  agent traces. One guess is a different SDPA path when no padding mask is passed; this was not
-  investigated.
-- **Each configuration ran once.** There are no repeats or confidence intervals. The T4 numbers
-  are from one Kaggle session; the M1 numbers are from a machine running other jobs.
+  agent traces. Session 2, which ran a throwaway configuration first, still measured 419 ms and
+  2.05 GiB at one client (it did not run two clients), so a cold start does not explain them. One guess is a different SDPA path when no padding mask is
+  passed; this was not investigated.
+- **Few repeats, two sessions.** Session 2 ran five configurations per engine three times; the
+  session-1 sweep, the KV-pool runs and the M1 runs ran once. Three runs give a min-max, not a
+  confidence interval, and the same configuration moved by up to 15.45% between the two Kaggle
+  sessions (see "Across sessions"). The M1 numbers are from a machine running other jobs.
 
 ## Related work
 
