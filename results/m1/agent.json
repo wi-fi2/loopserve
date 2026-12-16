@@ -60,7 +60,25 @@
    "--append",
    "--out",
    "results/m1/agent.json"
-  ]
+  ],
+  "provenance": {
+   "note": "This file holds rows from two invocations. The meta block above (commit, started, argv) is the second one's: it was written before --append learned to keep the first run's metadata, and replaced the first run's block.",
+   "rows": [
+    {
+     "rows": "loopserve c=1,2,4,8; loopserve-noprefix c=1,2,4,8; hf c=1,2 (runs[0:10])",
+     "commit": "263f69e",
+     "argv": "bench run --workload agent --device mps --dtype float16 --trajectories 16 --steps 6 --concurrency 1,2,4,8 --kv-gb 1 --out results/m1/agent.json",
+     "outcome": "crashed at hf c=4 when macOS aborted the GPU command buffer; no row was written for it"
+    },
+    {
+     "rows": "hf c=4 error row (runs[10])",
+     "commit": "597b81e",
+     "argv": "bench run --workload agent --device mps --dtype float16 --trajectories 16 --steps 6 --concurrency 4,8 --kv-gb 1 --engines hf --append --out results/m1/agent.json",
+     "outcome": "aborted by the macOS GPU watchdog again; c=8 was then skipped"
+    }
+   ],
+   "commit_ids": "as recorded before the repository's author rewrite; see results/COMMITS.md for the current ids"
+  }
  },
  "runs": [
   {
