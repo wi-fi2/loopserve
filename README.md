@@ -47,15 +47,15 @@ The workloads:
 - **ShareGPT-style**: 128 independent requests; prompt and output lengths log-normal, medians 256
   and 128 tokens, clipped to 16-2,048 and 8-512; nothing shared.
 
-There were two Kaggle sessions:
+There were two Kaggle sessions for loopserve and HF (a third ran vLLM, below):
 
 | | session 1: concurrency sweep | session 2: repeats |
 |---|---|---|
 | plan | [kaggle/plan.txt](kaggle/plan.txt) | [kaggle/plan-repeats.txt](kaggle/plan-repeats.txt) |
 | commit | `4d56f8f` (recorded as `263f69e`, see [results/COMMITS.md](results/COMMITS.md)) | `1ba82c0` |
 | configurations | 1, 2, 4, 8, 16, 32 clients, once each | agent 1, 8, 32 and ShareGPT-style 1, 32 clients, 3 times each, engines interleaved; agent traces at four KV pool sizes, once each |
-| warm-up | 2 short requests per configuration | the same, plus a throwaway configuration (8 agent jobs or 16 requests at the highest concurrency) before each engine's measurements |
-| saved | summaries | summaries, per-request timings, checkpoint revision `7ae5576`, effective generation settings |
+| warm-up | loopserve: 2 short requests per configuration; HF: one short batch per engine | the same, plus a throwaway configuration (8 agent jobs or 16 requests at the highest concurrency) before each engine's measurements |
+| saved | summaries (checkpoint revision not recorded) | summaries, per-request timings, checkpoint revision `7ae5576`, effective generation settings |
 | raw results | [results/t4/](results/t4/) | [results/t4-repeats/](results/t4-repeats/) |
 
 ### Session 2: repeated runs
