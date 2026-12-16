@@ -1,0 +1,4 @@
+# A vLLM-only Kaggle T4 run: the vLLM step of plan-repeats.txt failed before installing vLLM
+# (Kaggle's Python could not create a virtualenv). Output becomes results/t4-repeats/ (vllm-*.json).
+# Build with: python kaggle/build.py --user <you> --plan kaggle/plan-vllm.txt --slug loopserve-bench-vllm
+! timeout 1800 bash loopserve-src/kaggle/vllm.sh > results/vllm.log
