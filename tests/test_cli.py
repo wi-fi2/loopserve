@@ -74,3 +74,45 @@ def test_bench_gather_writes_rows(tmp_path):
     rows = json.loads(out.read_text())["rows"]
     assert len(rows) == 2 and all(r["paged_us"] > 0 and r["contiguous_us"] > 0 for r in rows)
     assert torch.__version__  # recorded in meta by the command
+
+
+def _write_tiny_tokenizer(path):
+    """A word-level tokenizer with a chat template, built offline, so `generate` runs without a download."""
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    words = ["<pad>", "<s>", "</s>", "<unk>", "<|im_start|>", "<|im_end|>", "user", "assistant", "\n"]
+    words += [f"w{i}" for i in range(200)] + ["What", "is", "a", "KV", "cache?"]
+    tk = Tokenizer(models.WordLevel({w: i for i, w in enumerate(words)}, unk_token="<unk>"))
+    tk.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    fast = PreTrainedTokenizerFast(tokenizer_object=tk, unk_token="<unk>", pad_token="<pad>", eos_token="</s>")
+    fast.chat_template = (
+        "{% for m in messages %}<|im_start|> {{ m['role'] }} {{ m['content'] }} <|im_end|> {% endfor %}"
+        "{% if add_generation_prompt %}<|im_start|> assistant {% endif %}"
+    )
+    fast.save_pretrained(path)
+
+
+def test_generate_prints_a_reply(tiny_checkpoint, capsys):
+    _write_tiny_tokenizer(tiny_checkpoint)
+    args = ["generate", "What is a KV cache?", "--model", str(tiny_checkpoint), "--device", "cpu", "--dtype", "float32"]
+    assert main(args + ["--max-new", "5", "--kv-gb", "0.01"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("> What is a KV cache?\n") and len(out.splitlines()) >= 2
+
+
+def test_chat_ids_accepts_list_and_mapping():
+    from transformers import BatchEncoding
+
+    from loopserve.cli import _chat_ids
+
+    class Tok:
+        def __init__(self, ret):
+            self.ret = ret
+
+        def apply_chat_template(self, *a, **kw):
+            return self.ret
+
+    assert _chat_ids(Tok([5, 6, 7]), "x") == [5, 6, 7]
+    assert _chat_ids(Tok(BatchEncoding({"input_ids": [5, 6], "attention_mask": [1, 1]})), "x") == [5, 6]
+    assert _chat_ids(Tok({"input_ids": [[5, 6]]}), "x") == [5, 6]

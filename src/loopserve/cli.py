@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -56,6 +57,19 @@ def _free(device: torch.device) -> None:
         torch.mps.empty_cache()
 
 
+def _chat_ids(tok, text: str) -> list[int]:
+    """Token ids of one user turn under the tokenizer's chat template.
+
+    transformers 4.x returns a list of ids; 5.x returns a BatchEncoding (a Mapping, not a dict), and
+    ``list()`` of that is its keys. Ask for a dict explicitly and accept either shape.
+    """
+    out = tok.apply_chat_template([{"role": "user", "content": text}], add_generation_prompt=True, tokenize=True, return_dict=True)
+    ids = out["input_ids"] if isinstance(out, Mapping) else out
+    if ids and isinstance(ids[0], list):  # batched shape [[...]]
+        ids = ids[0]
+    return [int(t) for t in ids]
+
+
 def cmd_generate(a) -> int:
     from transformers import AutoTokenizer
 
@@ -67,9 +81,7 @@ def cmd_generate(a) -> int:
     tok = AutoTokenizer.from_pretrained(path)
     model = load_model(str(path), dtype, device)
     engine = Engine.with_kv_budget(model, int(a.kv_gb * 2**30))
-    msgs = [{"role": "user", "content": p} for p in a.prompt]
-    prompts = [tok.apply_chat_template([m], add_generation_prompt=True, tokenize=True) for m in msgs]
-    prompts = [p["input_ids"] if isinstance(p, dict) else list(p) for p in prompts]
+    prompts = [_chat_ids(tok, p) for p in a.prompt]
     for p, out in zip(a.prompt, engine.generate(prompts, a.max_new)):
         print(f"> {p}\n{tok.decode(out, skip_special_tokens=True)}\n")
     return 0
