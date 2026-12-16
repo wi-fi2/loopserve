@@ -20,6 +20,7 @@ classifiers = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
+plot = ["matplotlib>=3.7"]
 
 [project.scripts]
 loopserve = "loopserve.cli:main"

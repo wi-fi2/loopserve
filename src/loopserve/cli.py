@@ -230,7 +230,7 @@ def cmd_bench_run(a) -> int:
                 save()
                 print(f"{name:>20} c={c:<3} {kind}", flush=True)
                 if device.type == "mps":
-                    break  # the MPS device is unusable for the rest of this process
+                    break  # this engine's larger batches would run even longer steps; go to the next engine
                 continue
             row = {"engine": name, "concurrency": c, **stats}
             doc["runs"].append(row)
