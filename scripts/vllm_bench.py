@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
 import time
 import traceback
 from collections import deque
@@ -64,6 +66,16 @@ def run_vllm(engine, jobs, concurrency: int, sampling_cls) -> list[Record]:
     return records
 
 
+def _commit() -> str | None:
+    if os.environ.get("LOOPSERVE_COMMIT"):  # set by the Kaggle kernel
+        return os.environ["LOOPSERVE_COMMIT"]
+    try:
+        out = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, cwd=Path(__file__).parent)
+        return out.stdout.strip() or None
+    except OSError:
+        return None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="Qwen/Qwen2.5-0.5B-Instruct")
@@ -90,6 +102,7 @@ def main() -> int:
             "workload": a.workload,
             "spec": asdict(agent) if a.workload == "agent" else asdict(sharegpt),
             "started": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "commit": _commit(),
             "generation": {"vllm": {"temperature": 0.0, "ignore_eos": True, "min_tokens = max_tokens": True}},
         },
         "runs": [],
@@ -121,14 +134,15 @@ def main() -> int:
         run_vllm(engine, make_jobs(a.workload, agent, sharegpt)[:4], 4, SamplingParams)  # warm-up, discarded
         for c in (int(x) for x in a.concurrency.split(",") if x):
             engine.reset_prefix_cache()
-            torch.cuda.reset_peak_memory_stats()
             t0 = time.perf_counter()
             records = run_vllm(engine, make_jobs(a.workload, agent, sharegpt), c, SamplingParams)
             wall = time.perf_counter() - t0
             row = {"engine": "vllm", "concurrency": c, "repeat": 0, **summarize(records, wall)}
             row["cached_prompt_tokens"] = sum(r.cached_tokens for r in records)
             row["computed_prompt_tokens"] = row["prompt_tokens"] - row["cached_prompt_tokens"]
-            row["peak_mem_bytes"] = torch.cuda.max_memory_allocated()  # this process only; vLLM preallocates its KV pool
+            # Not measured: vLLM's engine core runs in another process, so this process's allocator sees
+            # none of its memory (the first run recorded 0 here). vLLM logs its KV cache size at startup.
+            row["peak_mem_bytes"] = None
             row["per_request"] = [  # [arrival s, TTFT s, finish s, prompt len, output len, cached], as bench run
                 [round(r.arrival - t0, 6), round(r.first_token - r.arrival, 6), round(r.finish - t0, 6), r.prompt_len, r.out_len]
                 + [r.cached_tokens]
