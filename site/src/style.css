@@ -64,7 +64,7 @@ main { max-width: 1200px; margin: 0 auto; padding: 0 var(--gutter); }
 .hero-figs dd a { color: var(--text); text-decoration: none; }
 .hero-figs dd a:hover { text-decoration: underline; text-decoration-thickness: 2px; }
 .hero-figs > div:first-child { border-left-color: var(--amber); }
-.hero-figs p { color: var(--muted); font-size: 0.95rem; max-width: 46ch; margin: 0; }
+.hero-figs dd.sub { color: var(--muted); font: 400 0.95rem/1.55 var(--sans); letter-spacing: 0; max-width: 46ch; margin: 0; }
 .t-amber { color: var(--amber); font-family: var(--mono); }
 .t-rose { color: var(--rose); font-family: var(--mono); }
 

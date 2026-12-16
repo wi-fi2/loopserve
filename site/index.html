@@ -41,12 +41,12 @@
           <div>
             <dt>Prompt tokens served from the prefix cache</dt>
             <dd><a class="num" href="{{src.agent}}">{{fmt.hit_min}}–{{fmt.hit_max}}%</a></dd>
-            <p>{{fmt.computed_min}}–{{fmt.computed_max}} of {{fmt.prompt_tokens}} prompt tokens went through the model; the rest came from cache.</p>
+            <dd class="sub">{{fmt.computed_min}}–{{fmt.computed_max}} of {{fmt.prompt_tokens}} prompt tokens went through the model; the rest came from cache.</dd>
           </div>
           <div>
             <dt>Throughput at 32 clients, cache on against off</dt>
             <dd><a class="num" href="{{src.agent}}">{{fmt.ablation32}}</a></dd>
-            <p><span class="t-amber">{{fmt.tok32}}</span> against <span class="t-rose">{{fmt.tok32_off}}</span> output tok/s, the same engine on the same traces, mean of three runs.</p>
+            <dd class="sub"><span class="t-amber">{{fmt.tok32}}</span> against <span class="t-rose">{{fmt.tok32_off}}</span> output tok/s, the same engine on the same traces, mean of three runs.</dd>
           </div>
         </dl>
         <figure class="hero-fig">
