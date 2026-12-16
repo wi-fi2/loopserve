@@ -6,8 +6,10 @@
     kaggle kernels output <kaggle-username>/loopserve-bench -p kaggle/build/out
 
 The kernel installs the embedded source (Kaggle's own torch and transformers are used), downloads
-the model from the Hugging Face Hub, and runs each line of plan.txt. Only committed files are
-packed (git archive HEAD), so a result can be traced to a commit.
+the model from the Hugging Face Hub, and runs each line of plan.txt: a loopserve command, or a
+shell command when the line starts with ``!`` (run from /kaggle/working, with the source in
+loopserve-src/). Only committed files are packed (git archive HEAD), so a result can be traced to
+a commit.
 """
 
 import argparse
@@ -35,8 +37,12 @@ print("torch", torch.__version__, "transformers", transformers.__version__, flus
 env = dict(os.environ, LOOPSERVE_COMMIT=COMMIT, CUDA_VISIBLE_DEVICES="0")
 for line in PLAN:
     args, _, out = line.partition(" > ")
-    cmd = [sys.executable, "-m", "loopserve.cli", *shlex.split(args)]
-    print("\n$ loopserve", args, flush=True)
+    if args.startswith("!"):
+        cmd = ["bash", "-c", args[1:].strip()]
+        print("\n$", args[1:].strip(), flush=True)
+    else:
+        cmd = [sys.executable, "-m", "loopserve.cli", *shlex.split(args)]
+        print("\n$ loopserve", args, flush=True)
     t0 = time.time()
     with open(os.path.join(work, out.strip()), "w") if out else open(os.devnull, "w") as sink:
         p = subprocess.Popen(cmd, cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -59,11 +65,12 @@ def main() -> None:
     commit = subprocess.run(
         ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True
     ).stdout.strip()
-    dirty = subprocess.run(["git", "status", "--porcelain", "src", "pyproject.toml"], cwd=ROOT, capture_output=True, text=True).stdout
+    packed = ["src", "pyproject.toml", "README.md", "LICENSE", "scripts", "kaggle/vllm.sh"]
+    dirty = subprocess.run(["git", "status", "--porcelain", *packed], cwd=ROOT, capture_output=True, text=True).stdout
     if dirty.strip():
-        raise SystemExit("commit src/ first: the kernel packs HEAD, not the working tree")
+        raise SystemExit(f"commit {', '.join(packed)} first: the kernel packs HEAD, not the working tree")
     tar = subprocess.run(
-        ["git", "archive", "--format=tar.gz", "HEAD", "src", "pyproject.toml", "README.md", "LICENSE"],
+        ["git", "archive", "--format=tar.gz", "HEAD", *packed],
         cwd=ROOT,
         capture_output=True,
         check=True,

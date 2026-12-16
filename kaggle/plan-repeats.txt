@@ -1,0 +1,10 @@
+# The second Kaggle T4 run: repeats, a warm-up, KV-pool pressure and a vLLM reference. Output paths
+# are relative to /kaggle/working; the kernel's output folder becomes results/t4-repeats/ in the repo.
+# Build with: python kaggle/build.py --user <you> --plan kaggle/plan-repeats.txt --slug loopserve-bench-repeats
+bench run --workload agent --device cuda --dtype float16 --trajectories 32 --steps 8 --concurrency 1,8,32 --kv-gb 4 --repeats 3 --warmup-jobs 8 --out results/agent.json
+bench run --workload sharegpt --device cuda --dtype float16 --requests 128 --concurrency 1,32 --kv-gb 4 --repeats 3 --warmup-jobs 16 --out results/sharegpt.json
+bench run --workload agent --device cuda --dtype float16 --trajectories 32 --steps 8 --engines loopserve --concurrency 8,32 --kv-gb 0.25 --warmup-jobs 8 --out results/kv.json
+bench run --workload agent --device cuda --dtype float16 --trajectories 32 --steps 8 --engines loopserve --concurrency 8,32 --kv-gb 0.5 --warmup-jobs 8 --out results/kv.json --append
+bench run --workload agent --device cuda --dtype float16 --trajectories 32 --steps 8 --engines loopserve --concurrency 8,32 --kv-gb 1 --warmup-jobs 8 --out results/kv.json --append
+bench run --workload agent --device cuda --dtype float16 --trajectories 32 --steps 8 --engines loopserve --concurrency 8,32 --kv-gb 4 --warmup-jobs 8 --out results/kv.json --append
+! timeout 1800 bash loopserve-src/kaggle/vllm.sh > results/vllm.log
