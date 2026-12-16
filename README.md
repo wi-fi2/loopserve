@@ -126,6 +126,24 @@ Mean over three runs, with the min-max in brackets (`loopserve bench report resu
   at once (mean decode batch 18.6 instead of 27.4 at 0.25 GiB and 32 clients) and as queueing in
   TTFT, not as recomputation.
 
+**vLLM as an industrial reference.** vLLM 0.35.0 (prefix caching on, defaults otherwise) on the
+same traces, one run per configuration in a third Kaggle session; setup, caveats and the full
+tables are in [docs/vllm-reference.md](docs/vllm-reference.md).
+
+| workload | clients | vLLM tok/s | loopserve tok/s (session 2) | vLLM / loopserve |
+|---|---:|---:|---:|---:|
+| agent | 1 | 128.5 | 41.3 (41.1-41.6) | 3.11x |
+| agent | 8 | 423.5 | 268.0 (266.2-270.5) | 1.58x |
+| agent | 32 | 577.8 | 764.4 (762.1-766.7) | 0.75x |
+| ShareGPT-style | 1 | 148.9 | 41.8 (41.4-42.5) | 3.55x |
+| ShareGPT-style | 32 | 1256.8 | 650.6 (642.0-659.1) | 1.93x |
+
+vLLM wins everywhere except agent traces at 32 clients. Its time per output token at one client was
+6.3-6.7 ms against loopserve's 23.8-24.1 ms (CUDA graphs and fused kernels, which loopserve does not
+have). The agent result at 32 clients (TPOT 48.3 against 36.5 ms) was not investigated and is not a
+claim that loopserve beats vLLM: it is a single run in another session, on a GPU where vLLM falls back
+from FlashAttention to Triton attention.
+
 **Across sessions.** Within session 2 the three runs of a configuration were within 2.64% of each
 other (max-min over mean, worst cell). Between the sessions the same configurations differed by
 more: from 4.01% slower (loopserve, agent, 8 clients) to 15.45% faster (HF, agent, 32 clients) in
@@ -387,8 +405,8 @@ not change the cost of a step, and outputs were not saved, so whether that happe
   chosen to look like agent loops and chat traffic. They are not fitted to real logs, and the
   ShareGPT-style set is not the ShareGPT dataset. The agent traces assume zero tool latency, which
   favours keeping the batch full. Real agents pause between steps, during which their prefix can be evicted.
-- **The baseline is HF `generate` with static batches, not vLLM or SGLang.** It is the honest
-  "no serving engine" reference, and it is slow partly for reasons paging has nothing to do with:
+- **The baseline is HF `generate` with static batches.** It is the honest "no serving engine"
+  reference, and it is slow partly for reasons paging has nothing to do with:
   Python overhead per step, and padding. Two HF measurements are unexplained: at one client its
   TTFT (481 ms) and peak memory (2.05 GiB) were higher than at two clients (335 ms, 1.22 GiB) on
   agent traces. Session 2, which ran a throwaway configuration first, still measured 419 ms and
@@ -405,7 +423,8 @@ not change the cost of a step, and outputs were not saved, so whether that happe
   2023): a block-table KV cache with a custom attention kernel that reads blocks in place. loopserve
   borrows the block table and the original prefill-first scheduler, but gathers blocks into a
   padded tensor with ordinary PyTorch indexing; the gather microbenchmark above measures what that
-  shortcut costs.
+  shortcut costs, and [docs/vllm-reference.md](docs/vllm-reference.md) runs vLLM itself on the same
+  traces.
 - **[SGLang](https://github.com/sgl-project/sglang)** introduced RadixAttention (Zheng et al.,
   2024): a radix tree over cached tokens with LRU eviction and reference counting. loopserve's tree
   is the block-granular version (edges one block long, not path-compressed).
