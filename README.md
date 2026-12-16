@@ -1,5 +1,7 @@
 # loopserve
 
+[Live site](https://wi-fi2.github.io/loopserve/)
+
 **A small LLM inference engine in PyTorch, built and measured for agent loops.** loopserve runs
 Qwen2.5-0.5B through a hand-written forward pass over a paged KV cache, schedules requests with
 continuous batching, and keeps finished prefixes in a radix tree so the next step of an agent
