@@ -142,8 +142,9 @@ class Attention(nn.Module):
 
         k_cache.index_copy_(0, batch.slot_mapping, k)
         v_cache.index_copy_(0, batch.slot_mapping, v)
-        # The paged gather: whole blocks, by block table. index_select, not k_cache[slots]: on MPS
-        # advanced indexing was 10x slower for the same copy (see `loopserve bench gather`).
+        # The paged gather: whole blocks, by block table. index_select, not k_cache[slots]: on an M1
+        # (MPS), per-token advanced indexing made paged decode attention 1.32-3.50x slower
+        # (`loopserve bench gather`, results/m1/gather.json).
         b, q_len = batch.q_index.shape
         bs = batch.block_size
         keys = k_cache.view(-1, bs, kvh, d).index_select(0, batch.kv_blocks).view(b, -1, kvh, d).transpose(1, 2)
