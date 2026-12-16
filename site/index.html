@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>loopserve: a prefix-caching LLM engine for agent loops</title>
+    <meta name="description" content="A small PyTorch inference engine with a radix-tree prefix cache, paged KV and continuous batching, measured on agent traces on a Tesla T4: {{fmt.hit_min}}-{{fmt.hit_max}}% of prompt tokens served from cache, {{fmt.ablation32}} throughput at 32 clients." />
+    <meta name="theme-color" content="#0B0D12" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="loopserve: the engine room" />
+    <meta property="og:description" content="A prefix-caching LLM engine for agent loops, measured on a Tesla T4: {{fmt.ablation32}} throughput at 32 clients with the cache on." />
+    <meta property="og:url" content="https://wi-fi2.github.io/loopserve/" />
+    <meta property="og:image" content="https://wi-fi2.github.io/loopserve/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="/loopserve/favicon.svg" type="image/svg+xml" />
+    <link rel="canonical" href="https://wi-fi2.github.io/loopserve/" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="top">
+      <a class="mark" href="./" aria-label="loopserve home"><span class="mark-glyph" aria-hidden="true"></span>loopserve</a>
+      <nav aria-label="Sections">
+        <a href="#problem">Problem</a>
+        <a href="#how">How it works</a>
+        <a href="#try">Try it</a>
+        <a href="#results">Results</a>
+        <a href="#limits">Limits</a>
+      </nav>
+    </header>
+
+    <main id="main">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <h1 id="hero-title">Agents re-send their history on every step. loopserve computes it once.</h1>
+          <p class="lede">A small LLM inference engine in PyTorch: a radix-tree prefix cache over a paged KV pool, with continuous batching. Measured on agent traces with {{fmt.model}} in {{fmt.dtype}} on one {{fmt.gpu}}.</p>
+        </div>
+        <dl class="hero-figs">
+          <div>
+            <dt>Prompt tokens served from the prefix cache</dt>
+            <dd><a class="num" href="{{src.agent}}">{{fmt.hit_min}}–{{fmt.hit_max}}%</a></dd>
+            <p>{{fmt.computed_min}}–{{fmt.computed_max}} of {{fmt.prompt_tokens}} prompt tokens went through the model; the rest came from cache.</p>
+          </div>
+          <div>
+            <dt>Throughput at 32 clients, cache on against off</dt>
+            <dd><a class="num" href="{{src.agent}}">{{fmt.ablation32}}</a></dd>
+            <p><span class="t-amber">{{fmt.tok32}}</span> against <span class="t-rose">{{fmt.tok32_off}}</span> output tok/s, the same engine on the same traces, mean of three runs.</p>
+          </div>
+        </dl>
+        <figure class="hero-fig">
+          {{hero_svg}}
+          <figcaption>
+            <span class="key key-c" aria-hidden="true"></span> served from cache
+            <span class="key key-n" aria-hidden="true"></span> computed this step
+            <span class="cap-note">One agent trajectory, eight steps. Each mark is a KV block of {{fmt.block_size}} tokens. <a href="{{src.agent}}">Source</a></span>
+          </figcaption>
+        </figure>
+      </section>
+
+      <section id="problem" class="band" aria-labelledby="problem-title">
+        <h2 id="problem-title">The problem: an agent sends the same tokens again and again</h2>
+        <div class="cols">
+          <p>An agent re-sends its whole history on every step: the same system prompt and tool descriptions, every earlier action and tool result, then one new tool result. A serving engine that forgets between requests recomputes all of it.</p>
+          <p>In the trajectory above, step 8 sends <span class="num-inline">{{fmt.stepper_prompt_last}}</span> prompt tokens, and almost all of them were already processed in step 7. The traces here are {{fmt.trajectories}} trajectories of {{fmt.steps}} steps sharing a {{fmt.system_len}}-token system prompt: {{fmt.requests}} requests and {{fmt.prompt_tokens}} prompt tokens.</p>
+        </div>
+      </section>
+
+      <section id="how" class="band" aria-labelledby="how-title">
+        <h2 id="how-title">How it works</h2>
+        <ol class="chain">
+          <li>
+            <h3>Radix tree</h3>
+            <p>Finished prompts and outputs are kept as a tree of full {{fmt.block_size}}-token blocks keyed by their tokens. A new prompt walks the tree and reuses every whole block it matches. Unreferenced leaves are evicted least recently used first.</p>
+          </li>
+          <li>
+            <h3>Paged KV pool</h3>
+            <p>Keys and values live in fixed-size blocks with reference counts. Each sequence has a block table; the forward pass writes new tokens into its slots and gathers context back by table before attention.</p>
+          </li>
+          <li>
+            <h3>Continuous batching</h3>
+            <p>Each step is either a prefill of newly admitted prompts (only the uncached part) or a decode of every running sequence. Finished sequences leave between steps and new ones join.</p>
+          </li>
+        </ol>
+        <p class="parity">The engine is token-identical to Hugging Face <code>generate</code>: <a class="num" href="{{src.parity16}}">{{fmt.parity}}</a> prompts in float16 and <a class="num" href="{{src.parity32}}">{{fmt.parity32}}</a> in float32 matched over {{fmt.parity_tokens}} greedy tokens on the T4.</p>
+      </section>
+
+      <section id="try" class="band" aria-labelledby="try-title">
+        <h2 id="try-title">Try it</h2>
+        <div class="panel" id="stepper" aria-labelledby="stepper-title">
+          <div class="panel-head">
+            <h3 id="stepper-title">Prefix-cache stepper</h3>
+            <p>Step through one recorded trajectory. Each prompt is drawn as {{fmt.block_size}}-token KV blocks: reused blocks in amber, blocks computed for this step in rose.</p>
+          </div>
+          <div class="mount" data-mount="stepper"><p class="noscript">The stepper needs JavaScript. The figure at the top of the page shows the same eight steps.</p></div>
+        </div>
+        <div class="panel" id="explorer" aria-labelledby="explorer-title">
+          <div class="panel-head">
+            <h3 id="explorer-title">Benchmark explorer</h3>
+            <p>Pick a workload, a number of closed-loop clients and a KV pool size. Bars show the mean of the repeated runs; whiskers show the min and max.</p>
+          </div>
+          <div class="mount" data-mount="explorer"><p class="noscript">The explorer needs JavaScript. The tables under Results hold the same numbers.</p></div>
+        </div>
+      </section>
+
+      <section id="results" class="band" aria-labelledby="results-title">
+        <h2 id="results-title">Results</h2>
+        <p class="note">Closed-loop clients, no tool latency, output lengths fixed by the trace so every engine does the same work. Numbers are truncated to the precision shown, as in the repo's README.</p>
+
+        <div class="result">
+          <h3>Cache on against off: the ablation</h3>
+          <p>The prefix cache made the same engine <strong>{{fmt.ablation32}}</strong> faster at 32 clients ({{fmt.ablation32_range}} taking the worst and best pairing of runs), {{fmt.ablation8}} at 8 and {{fmt.ablation1}} at 1. Prefill time over the whole trace fell from {{fmt.prefill_off_min}}–{{fmt.prefill_off_max}} s to {{fmt.prefill_on_min}}–{{fmt.prefill_on_max}} s. The gain grows with concurrency because prefill is what stalls the decode batch: cache-off time per output token rose from {{fmt.tpot_off_1}} to {{fmt.tpot_off_32}} ms between 1 and 32 clients, loopserve's from {{fmt.tpot_on_1}} to {{fmt.tpot_on_32}} ms.</p>
+          <div class="chart" data-mount="chart-throughput" data-source="agent"><p class="noscript">Chart needs JavaScript.</p></div>
+        </div>
+
+        <div class="result">
+          <h3>Shrinking the KV pool</h3>
+          <p>Agent traces with the cache on, the pool cut from 4 GiB down to 0.25 GiB, one run per point. At 8 clients nothing changed; at 32 the tree evicts prefixes that later steps need again, the hit share falls and throughput with it. The dashed line is the cache-off engine with the full pool.</p>
+          <div class="chart" data-mount="chart-kv" data-source="kv"><p class="noscript">Chart needs JavaScript.</p></div>
+        </div>
+
+        <div class="result">
+          <h3>vLLM as a reference, not a rival</h3>
+          <p>vLLM {{fmt.vllm_version}} with prefix caching on the same traces, one run per configuration in a third Kaggle session. Its CUDA graphs and fused kernels are what loopserve does not have.</p>
+          <div class="chart" data-mount="chart-vllm" data-source="vllmAgent"><p class="noscript">Chart needs JavaScript.</p></div>
+        </div>
+      </section>
+
+      <section id="limits" class="band limits" aria-labelledby="limits-title">
+        <h2 id="limits-title">Honest limits</h2>
+        <ul class="limit-list">
+          <li><strong>vLLM was {{fmt.vllm_min}}–{{fmt.vllm_max}}x faster in {{fmt.vllm_wins}} of {{fmt.vllm_settings}} settings.</strong> The one exception, agent traces at 32 clients, is a single run in another session on a GPU where vLLM falls back from FlashAttention to Triton attention. It was not investigated and is not a claim that loopserve beats vLLM. <a href="{{src.vllmAgent}}">Source</a></li>
+          <li><strong>One {{fmt.gpu}}, one small model.</strong> Qwen2-architecture checkpoints only, greedy decoding only; no tensor parallelism, quantization or stop strings.</li>
+          <li><strong>Host variance between sessions.</strong> Kaggle does not say which host a session gets. The same configuration moved from {{fmt.between_min}}% slower to {{fmt.between_max}}% faster between the two sessions, so ratios measured within one session are firmer than absolute throughput. <a href="{{src.s1Agent}}">Session 1</a>, <a href="{{src.agent}}">session 2</a></li>
+          <li><strong>The paged gather has a cost.</strong> There is no attention kernel: every decode step copies each sequence's blocks into a padded tensor. On the T4 that made one layer's decode attention {{fmt.gather_min}}–{{fmt.gather_max}}x as slow as over a contiguous cache at 1k and 4k context. <a href="{{src.gather}}">Source</a>
+            <div class="chart small" data-mount="table-gather" data-source="gather"></div>
+          </li>
+          <li><strong>With nothing to share, the cache buys nothing.</strong> On ShareGPT-style traffic, cache on and off were {{fmt.share_c1_on}} against {{fmt.share_c1_off}} tok/s at 1 client and {{fmt.share_c32_on}} against {{fmt.share_c32_off}} at 32; the min-max ranges overlap, so the sign of its cost is not settled. <a href="{{src.sharegpt}}">Source</a></li>
+          <li><strong>Synthetic traces, zero tool latency.</strong> Token ids are random and lengths come from seeded distributions. Real agents pause between steps, and their prefix can be evicted meanwhile.</li>
+          <li><strong>Prefill is padded and not chunked.</strong> Running sequences pause while new prompts prefill, which is why TTFT p95 climbs with concurrency.</li>
+        </ul>
+      </section>
+
+      <section id="links" class="band" aria-labelledby="links-title">
+        <h2 id="links-title">Links</h2>
+        <ul class="links">
+          <li><a href="https://github.com/wi-fi2/loopserve">Repository</a> <span>code, tests, README with every table</span></li>
+          <li><a href="https://github.com/wi-fi2/loopserve/tree/{{sha}}/results">results/</a> <span>raw benchmark JSON behind this page</span></li>
+          <li><a href="https://github.com/wi-fi2/loopserve/blob/{{sha}}/docs/vllm-reference.md">vLLM reference run</a> <span>setup and caveats</span></li>
+          <li><a href="https://github.com/wi-fi2/loopserve/tree/{{sha}}/kaggle">Kaggle plans</a> <span>the exact commands behind each session</span></li>
+        </ul>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <p>Vaibhav Arya · <a href="https://github.com/wi-fi2">GitHub ↗</a> · <a href="https://github.com/wi-fi2/loopserve/tree/{{sha}}/site">Source for this page</a> · Numbers from <a href="https://github.com/wi-fi2/loopserve/tree/{{sha}}/results">results/ @ {{short}}</a></p>
+    </footer>
+  </body>
+</html>

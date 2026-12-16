@@ -1,0 +1,18 @@
+{
+  "name": "loopserve-site",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "data": "node scripts/build-data.mjs",
+    "dev": "npm run data && vite",
+    "build": "npm run data && tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "@fontsource/geist-sans": "5.3.1",
+    "@fontsource/jetbrains-mono": "5.3.1",
+    "typescript": "5.9.3",
+    "vite": "8.4.4"
+  }
+}
