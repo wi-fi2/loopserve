@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import math
 import os
 import subprocess
 import sys
@@ -349,11 +350,18 @@ def _hw_label(hw: dict) -> str:
     return hw.get("gpu", hw["device"])
 
 
+def _t(x: float, fmt: str) -> str:
+    """Format a number truncated toward zero to the precision of ``fmt`` (e.g. ".1f", ",.0f"), never rounded up."""
+    digits = int(fmt.rstrip("f").split(".")[-1] or 0)
+    scale = 10**digits
+    return format(math.trunc(x * scale + (1e-9 if x >= 0 else -1e-9)) / scale, fmt)
+
+
 def _spread(xs: list[float], fmt: str) -> str:
     """One value, or the mean with the min-max range when a configuration ran more than once."""
     if len(xs) == 1:
-        return format(xs[0], fmt)
-    return f"{format(sum(xs) / len(xs), fmt)} ({format(min(xs), fmt)}-{format(max(xs), fmt)})"
+        return _t(xs[0], fmt)
+    return f"{_t(sum(xs) / len(xs), fmt)} ({_t(min(xs), fmt)}-{_t(max(xs), fmt)})"
 
 
 def group_runs(runs: list[dict]) -> dict[tuple, list[dict]]:
@@ -373,8 +381,9 @@ def report_markdown(doc: dict) -> str:
     show_kv = len(kv_sizes) > 1
     repeated = any(len(rs) > 1 for rs in groups.values())
     lines = [f"**{m['workload']}** on {_hw_label(hw)}, {m['model']} {m['dtype']}"]
+    lines.append("\nNumbers are truncated to the precision shown, not rounded.")
     if repeated:
-        lines.append("\nRepeated configurations show the mean and, in brackets, the min-max over runs.")
+        lines.append("Repeated configurations show the mean and, in brackets, the min-max over runs.")
     kv_col = " KV GiB |" if show_kv else ""
     lines += [
         "",
@@ -397,7 +406,7 @@ def report_markdown(doc: dict) -> str:
         lines.append(
             f"| {engine} |{kv_cell} {c} | {len(rs)} | {col('output_tok_s', '.1f')} | {col('req_s', '.2f')} | "
             f"{col('ttft_p50_ms', '.0f')} | {col('ttft_p95_ms', '.0f')} | {col('tpot_mean_ms', '.1f')} | "
-            f"{comp} / {rs[0]['prompt_tokens']:,} | {pre} | {max(r['peak_mem_bytes'] for r in rs) / 2**30:.2f} |"
+            f"{comp} / {rs[0]['prompt_tokens']:,} | {pre} | {_t(max(r['peak_mem_bytes'] for r in rs) / 2**30, '.2f')} |"
         )
     return "\n".join(lines)
 
@@ -414,9 +423,10 @@ def cmd_bench_report(a) -> int:
             )
             print("|---:|---:|---:|---:|---:|---:|---:|")
             for r in doc["rows"]:
+                naive = _t(r["paged_naive_us"], ".0f") if "paged_naive_us" in r else ""
                 print(
-                    f"| {r['batch']} | {r['ctx']} | {r['paged_us']:.0f} | {r.get('paged_naive_us', float('nan')):.0f} | "
-                    f"{r['contiguous_us']:.0f} | {r['gather_us']:.0f} | {r['paged_over_contiguous']:.2f} |"
+                    f"| {r['batch']} | {r['ctx']} | {_t(r['paged_us'], '.0f')} | {naive} | "
+                    f"{_t(r['contiguous_us'], '.0f')} | {_t(r['gather_us'], '.0f')} | {_t(r['paged_over_contiguous'], '.2f')} |"
                 )
         else:
             print(report_markdown(doc))
